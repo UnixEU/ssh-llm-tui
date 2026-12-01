@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.3 (unreleased)
+
+- The chat transcript scrolls one line at a time with `ctrl+↑`/`ctrl+↓` and `alt+↑`/`alt+↓`. Page scrolling with `pgup`/`pgdn` and `ctrl+u`/`ctrl+d` is unchanged. Plain ↑/↓ stay with the input. Scrolling up still pauses follow as new tokens arrive; returning to the bottom resumes it.
+- `alt+m` toggles mouse tracking on the chat screen so the wheel can scroll the transcript (three lines per tick, over the transcript or after a click in it). It is off by default so a normal drag still selects text for copy. With it on, most terminals still select with shift-drag; leave the chat screen or press `alt+m` again to turn tracking off.
+
 ## 1.4.2
 
 - The top-right status is one table, right-aligned as a block: a `Host` row (RAM, CPU) and a row per GPU with aligned columns for name, VRAM, utilization, temperature and power. Rows no longer shift against each other on hosts with several GPUs or a lot of RAM.

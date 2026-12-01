@@ -224,6 +224,8 @@ func (m *Model) viewChat(bodyH int) string {
 			vpH = 1
 		}
 	}
+	m.chatVpTop = headerH
+	m.chatVpH = vpH
 	if m.viewport.Width != m.width || m.viewport.Height != vpH {
 		m.viewport.Width = m.width
 		m.viewport.Height = vpH
@@ -342,7 +344,7 @@ func (m *Model) helpLabels(short bool) []string {
 			if m.editsReady() {
 				out = append(out, "ctrl+e")
 			}
-			return append(out, "pgup", "esc", "ctrl+q")
+			return append(out, "pgup", "alt+m", "esc", "ctrl+q")
 		}
 		md := "ctrl+r raw"
 		if !m.markdown {
@@ -356,7 +358,11 @@ func (m *Model) helpLabels(short bool) []string {
 		if m.editsReady() {
 			opts = append(opts, "ctrl+e changes")
 		}
-		return append(opts, "pgup/pgdn scroll", "esc welcome", "ctrl+q exit")
+		mouse := "alt+m mouse"
+		if m.mouseOn {
+			mouse = "alt+m mouse off"
+		}
+		return append(opts, "ctrl+up/pgup scroll", mouse, "esc welcome", "ctrl+q exit")
 	}
 }
 

@@ -143,36 +143,44 @@ type Model struct {
 	height   int
 	loadKind loadKind
 
-	list          list.Model
-	spinner       spinner.Model
-	viewport      viewport.Model
-	input         textinput.Model
-	models        []dmr.Model
-	modelID       string
-	turns         []turn
-	partial       string
-	partialR      string
-	think         think.Parser
-	thinkStart    time.Time
-	thinkStop     time.Time
-	liveOpen      bool
-	streaming     bool
-	markdown      bool
-	fetching      bool
-	fileConfirm   bool
-	fileSel       string
-	fileTop       int
-	fileRight     bool
-	previewTop    int
-	paneRows      int
-	noVision      map[string]bool
-	skipImages    bool
-	imageRetried  bool
-	pendingImages []string
-	mdCache       map[string]mdEntry
-	mdByWidth     map[int]*glamour.TermRenderer
-	status        string
-	errText       string
+	list     list.Model
+	spinner  spinner.Model
+	viewport viewport.Model
+	input    textinput.Model
+	// mouseOn enables wheel scrolling of the chat transcript. It is off
+	// by default so a drag still selects text. chatScrollFocus is set by
+	// a click in the transcript. chatVpTop and chatVpH are the transcript
+	// rectangle in screen cells, filled while the chat view is laid out.
+	mouseOn         bool
+	chatScrollFocus bool
+	chatVpTop       int
+	chatVpH         int
+	models          []dmr.Model
+	modelID         string
+	turns           []turn
+	partial         string
+	partialR        string
+	think           think.Parser
+	thinkStart      time.Time
+	thinkStop       time.Time
+	liveOpen        bool
+	streaming       bool
+	markdown        bool
+	fetching        bool
+	fileConfirm     bool
+	fileSel         string
+	fileTop         int
+	fileRight       bool
+	previewTop      int
+	paneRows        int
+	noVision        map[string]bool
+	skipImages      bool
+	imageRetried    bool
+	pendingImages   []string
+	mdCache         map[string]mdEntry
+	mdByWidth       map[int]*glamour.TermRenderer
+	status          string
+	errText         string
 
 	// Context gauge and the ctrl+x panel.
 	ctxDetected  int
@@ -244,7 +252,7 @@ func New(opts Options) *Model {
 		opts.User = "guest"
 	}
 	if strings.TrimSpace(opts.Version) == "" {
-		opts.Version = "1.4.2"
+		opts.Version = "1.4.3"
 	}
 	if opts.Budget <= 0 {
 		opts.Budget = uploads.DefaultBudget
@@ -331,6 +339,15 @@ func waitSession(ctx context.Context) tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	wasChat := m.screen == screenChat
+	next, cmd := m.dispatchMsg(msg)
+	if m.mouseOn && wasChat != (m.screen == screenChat) {
+		cmd = tea.Batch(cmd, m.mouseTrackingCmd())
+	}
+	return next, cmd
+}
+
+func (m *Model) dispatchMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -348,6 +365,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.quit()
 	case tea.KeyMsg:
 		return m.onKey(msg)
+	case tea.MouseMsg:
+		return m.onMouse(msg)
 	case modelsMsg:
 		return m.onModels(msg)
 	case warmMsg:
@@ -492,6 +511,14 @@ func (m *Model) onChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown", "ctrl+d":
 		m.viewport.ScrollDown(scrollStep(m.viewport.Height))
 		return m, nil
+	case "ctrl+up", "alt+up":
+		m.viewport.ScrollUp(chatLineScroll)
+		return m, nil
+	case "ctrl+down", "alt+down":
+		m.viewport.ScrollDown(chatLineScroll)
+		return m, nil
+	case "alt+m":
+		return m.toggleMouse()
 	case "enter":
 		if m.streaming {
 			return m, nil
@@ -511,12 +538,71 @@ func (m *Model) passInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+const (
+	chatLineScroll = 1
+	chatWheelLines = 3
+)
+
 func scrollStep(height int) int {
 	n := height / 2
 	if n < 1 {
 		return 1
 	}
 	return n
+}
+
+func (m *Model) toggleMouse() (tea.Model, tea.Cmd) {
+	m.mouseOn = !m.mouseOn
+	if !m.mouseOn {
+		m.chatScrollFocus = false
+	}
+	return m, m.mouseTrackingCmd()
+}
+
+func (m *Model) mouseTrackingCmd() tea.Cmd {
+	if m.mouseOn && m.screen == screenChat {
+		return tea.EnableMouseCellMotion
+	}
+	return tea.DisableMouse
+}
+
+func (m *Model) onMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.screen != screenChat || !m.mouseOn {
+		return m, nil
+	}
+	over := m.overChatViewport(msg.X, msg.Y)
+	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+		m.chatScrollFocus = over
+		return m, nil
+	}
+	if msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+	if !over && !m.chatScrollFocus {
+		return m, nil
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.viewport.ScrollUp(chatWheelLines)
+	case tea.MouseButtonWheelDown:
+		m.viewport.ScrollDown(chatWheelLines)
+	}
+	return m, nil
+}
+
+func (m *Model) overChatViewport(x, y int) bool {
+	if m.chatVpH < 1 {
+		// Layout has not been measured yet; the transcript is the only
+		// scrollable region on the chat screen.
+		return true
+	}
+	if y < m.chatVpTop || y >= m.chatVpTop+m.chatVpH {
+		return false
+	}
+	if m.width > 0 && (x < 0 || x >= m.width) {
+		return false
+	}
+	return true
 }
 
 func (m *Model) onModels(msg modelsMsg) (tea.Model, tea.Cmd) {

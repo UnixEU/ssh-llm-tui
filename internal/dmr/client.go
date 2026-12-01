@@ -46,7 +46,7 @@ const (
 	pathUnload = "/engines/unload"
 
 	preloadHeader = "X-Preload-Only"
-	userAgent     = "ssh-llm-tui/1.4.2"
+	userAgent     = "ssh-llm-tui/1.4.3"
 )
 
 // Model is one pulled model, as listed by GET /engines/v1/models.
