@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.3 (unreleased)
+## 1.4.3
 
 - The chat transcript scrolls one line at a time with `ctrl+↑`/`ctrl+↓` and `alt+↑`/`alt+↓`. Page scrolling with `pgup`/`pgdn` and `ctrl+u`/`ctrl+d` is unchanged. Plain ↑/↓ stay with the input. Scrolling up still pauses follow as new tokens arrive; returning to the bottom resumes it.
 - `alt+m` toggles mouse tracking on the chat screen so the wheel can scroll the transcript (three lines per tick, over the transcript or after a click in it). It is off by default so a normal drag still selects text for copy. With it on, most terminals still select with shift-drag; leave the chat screen or press `alt+m` again to turn tracking off.
