@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -315,5 +316,225 @@ func TestCtrlQQuits(t *testing.T) {
 	msg := cmd()
 	if _, ok := msg.(tea.QuitMsg); !ok {
 		t.Fatalf("msg %#v", msg)
+	}
+}
+
+func chatWithScrollableTranscript(t *testing.T) *Model {
+	t.Helper()
+	m := testModel(t)
+	m.screen = screenChat
+	m.modelID = "ai/smollm2"
+	m.markdown = false
+	m.width = 80
+	m.height = 24
+	var b strings.Builder
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&b, "line %02d\n", i)
+	}
+	m.turns = []turn{{role: roleAssistant, content: strings.TrimRight(b.String(), "\n")}}
+	m.layout()
+	m.syncTranscript(true)
+	_ = m.View()
+	if m.viewport.Height < 2 || m.viewport.YOffset < 5 {
+		t.Fatalf("need a scrollable transcript, height=%d YOffset=%d", m.viewport.Height, m.viewport.YOffset)
+	}
+	if !m.viewport.AtBottom() {
+		t.Fatal("expected to start at the bottom")
+	}
+	return m
+}
+
+func TestChatLineScrollKeys(t *testing.T) {
+	m := chatWithScrollableTranscript(t)
+	bottom := m.viewport.YOffset
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlUp})
+	m = next.(*Model)
+	if m.viewport.YOffset != bottom-1 {
+		t.Fatalf("ctrl+up: YOffset=%d want %d", m.viewport.YOffset, bottom-1)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp, Alt: true})
+	m = next.(*Model)
+	if m.viewport.YOffset != bottom-2 {
+		t.Fatalf("alt+up: YOffset=%d want %d", m.viewport.YOffset, bottom-2)
+	}
+
+	before := m.viewport.YOffset
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	m = next.(*Model)
+	want := before - scrollStep(m.viewport.Height)
+	if want < 0 {
+		want = 0
+	}
+	if m.viewport.YOffset != want {
+		t.Fatalf("pgup: YOffset=%d want %d", m.viewport.YOffset, want)
+	}
+
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlDown})
+	m = next.(*Model)
+	if m.viewport.YOffset != want+1 {
+		t.Fatalf("ctrl+down: YOffset=%d want %d", m.viewport.YOffset, want+1)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown, Alt: true})
+	m = next.(*Model)
+	if m.viewport.YOffset != want+2 {
+		t.Fatalf("alt+down: YOffset=%d want %d", m.viewport.YOffset, want+2)
+	}
+
+	y := m.viewport.YOffset
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = next.(*Model)
+	if m.viewport.YOffset != y {
+		t.Fatalf("plain up should not scroll the transcript, YOffset=%d was %d", m.viewport.YOffset, y)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(*Model)
+	if m.viewport.YOffset != y {
+		t.Fatalf("plain down should not scroll the transcript, YOffset=%d was %d", m.viewport.YOffset, y)
+	}
+
+	// Page down still works after a line scroll.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m = next.(*Model)
+	want = y + scrollStep(m.viewport.Height)
+	maxOff := bottom
+	if want > maxOff {
+		want = maxOff
+	}
+	if m.viewport.YOffset != want {
+		t.Fatalf("pgdn: YOffset=%d want %d", m.viewport.YOffset, want)
+	}
+}
+
+func TestChatScrollPausesAutoFollow(t *testing.T) {
+	m := chatWithScrollableTranscript(t)
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlUp})
+	m = next.(*Model)
+	y := m.viewport.YOffset
+	if m.viewport.AtBottom() {
+		t.Fatal("scrolled up, should not be at the bottom")
+	}
+	m.turns[0].content += "\nmore text at the end"
+	m.syncTranscript(m.viewport.AtBottom())
+	if m.viewport.AtBottom() {
+		t.Fatal("new content should not snap to the bottom after a scroll up")
+	}
+	if m.viewport.YOffset != y {
+		t.Fatalf("YOffset changed from %d to %d after a content update", y, m.viewport.YOffset)
+	}
+	m.viewport.GotoBottom()
+	m.turns[0].content += "\nand more"
+	m.syncTranscript(m.viewport.AtBottom())
+	if !m.viewport.AtBottom() {
+		t.Fatal("returning to the bottom should resume follow")
+	}
+}
+
+func TestChatMouseWheelToggle(t *testing.T) {
+	m := chatWithScrollableTranscript(t)
+	bottom := m.viewport.YOffset
+	if m.chatVpH < 1 {
+		t.Fatal("View should record the transcript rectangle")
+	}
+	wheelUp := tea.MouseMsg{
+		X:      10,
+		Y:      m.chatVpTop,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonWheelUp,
+	}
+	next, _ := m.Update(wheelUp)
+	m = next.(*Model)
+	if m.viewport.YOffset != bottom {
+		t.Fatalf("wheel should do nothing while mouse tracking is off, YOffset=%d", m.viewport.YOffset)
+	}
+
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}, Alt: true})
+	m = next.(*Model)
+	if !m.mouseOn {
+		t.Fatal("alt+m should enable mouse tracking")
+	}
+	if cmd == nil {
+		t.Fatal("expected a command that enables mouse tracking")
+	}
+	if typ := fmt.Sprintf("%T", cmd()); !strings.Contains(typ, "enableMouseCellMotion") {
+		t.Fatalf("enable cmd type %s", typ)
+	}
+
+	next, _ = m.Update(wheelUp)
+	m = next.(*Model)
+	if m.viewport.YOffset != bottom-chatWheelLines {
+		t.Fatalf("wheel up over the transcript: YOffset=%d want %d", m.viewport.YOffset, bottom-chatWheelLines)
+	}
+
+	next, _ = m.Update(tea.MouseMsg{
+		X:      10,
+		Y:      m.chatVpTop,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	m = next.(*Model)
+	if !m.chatScrollFocus {
+		t.Fatal("a click in the transcript should focus it for the wheel")
+	}
+
+	outsideY := m.chatVpTop + m.chatVpH + 1
+	if outsideY >= m.height {
+		outsideY = m.height - 1
+		if outsideY < m.chatVpTop+m.chatVpH {
+			t.Fatalf("no cell below the transcript: top=%d h=%d height=%d", m.chatVpTop, m.chatVpH, m.height)
+		}
+	}
+	next, _ = m.Update(tea.MouseMsg{
+		X:      10,
+		Y:      outsideY,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	m = next.(*Model)
+	if m.chatScrollFocus {
+		t.Fatal("a click outside the transcript should clear focus")
+	}
+	y := m.viewport.YOffset
+	next, _ = m.Update(tea.MouseMsg{
+		X:      10,
+		Y:      outsideY,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonWheelUp,
+	})
+	m = next.(*Model)
+	if m.viewport.YOffset != y {
+		t.Fatalf("wheel outside an unfocused transcript should not scroll, YOffset=%d was %d", m.viewport.YOffset, y)
+	}
+
+	next, _ = m.Update(tea.MouseMsg{
+		X:      10,
+		Y:      m.chatVpTop,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonWheelDown,
+	})
+	m = next.(*Model)
+	if m.viewport.YOffset != y+chatWheelLines {
+		t.Fatalf("wheel down over the transcript: YOffset=%d want %d", m.viewport.YOffset, y+chatWheelLines)
+	}
+
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}, Alt: true})
+	m = next.(*Model)
+	if m.mouseOn {
+		t.Fatal("alt+m should turn mouse tracking off")
+	}
+	if m.chatScrollFocus {
+		t.Fatal("turning mouse tracking off should clear transcript focus")
+	}
+	if cmd == nil {
+		t.Fatal("expected a command that disables mouse tracking")
+	}
+	if typ := fmt.Sprintf("%T", cmd()); !strings.Contains(typ, "disableMouse") {
+		t.Fatalf("disable cmd type %s", typ)
+	}
+	y = m.viewport.YOffset
+	next, _ = m.Update(wheelUp)
+	m = next.(*Model)
+	if m.viewport.YOffset != y {
+		t.Fatal("wheel should stop scrolling after mouse tracking is turned off")
 	}
 }
