@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.4
+
+- The chat transcript scrolls one line at a time with ↑ and ↓. Shift, ctrl, and alt with the arrows still scroll where the terminal sends those sequences. On a Mac, Control+arrow is taken by Mission Control and Option does not send Alt, so the plain arrows are the binding that arrives. Page scrolling with `pgup`/`pgdn` and `ctrl+u`/`ctrl+d` is unchanged. ← and → stay in the input.
+- The mouse wheel scrolls the transcript (three lines per tick) while the pointer is over it. Tracking is on for the chat screen and off on every other screen. `ctrl+g` turns it off so a normal drag selects text, and turns it back on. `alt+m` still toggles it. With tracking on, Shift-drag selects text.
+
 ## 1.4.3
 
 - The chat transcript scrolls one line at a time with `ctrl+↑`/`ctrl+↓` and `alt+↑`/`alt+↓`. Page scrolling with `pgup`/`pgdn` and `ctrl+u`/`ctrl+d` is unchanged. Plain ↑/↓ stay with the input. Scrolling up still pauses follow as new tokens arrive; returning to the bottom resumes it.

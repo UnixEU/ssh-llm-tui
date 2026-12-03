@@ -204,7 +204,13 @@ func dmrClient(t *testing.T, url string) *dmr.Client {
 func run(m *Model, cmd tea.Cmd) {
 	for cmd != nil {
 		msg := cmd()
-		if _, ok := msg.(tea.BatchMsg); ok || msg == nil {
+		if msg == nil {
+			return
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				run(m, c)
+			}
 			return
 		}
 		_, cmd = m.Update(msg)

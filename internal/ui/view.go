@@ -344,7 +344,7 @@ func (m *Model) helpLabels(short bool) []string {
 			if m.editsReady() {
 				out = append(out, "ctrl+e")
 			}
-			return append(out, "pgup", "alt+m", "esc", "ctrl+q")
+			return append(out, "up/down", "pgup", "esc", "ctrl+q")
 		}
 		md := "ctrl+r raw"
 		if !m.markdown {
@@ -358,11 +358,11 @@ func (m *Model) helpLabels(short bool) []string {
 		if m.editsReady() {
 			opts = append(opts, "ctrl+e changes")
 		}
-		mouse := "alt+m mouse"
+		mouse := "ctrl+g wheel"
 		if m.mouseOn {
-			mouse = "alt+m mouse off"
+			mouse = "ctrl+g select"
 		}
-		return append(opts, "ctrl+up/pgup scroll", mouse, "esc welcome", "ctrl+q exit")
+		return append(opts, "up/down line", "pgup page", mouse, "esc welcome", "ctrl+q exit")
 	}
 }
 

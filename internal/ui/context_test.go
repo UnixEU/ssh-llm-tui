@@ -142,7 +142,7 @@ func TestCompressReplacesOlderTurns(t *testing.T) {
 	if !strings.Contains(m.View(), "Compressing the history") {
 		t.Fatalf("no status:\n%s", m.View())
 	}
-	m.Update(cmd())
+	m.Update(appMsg(cmd))
 	if !strings.Contains(body, "I write Go") || strings.Contains(body, "latest question") {
 		t.Fatalf("compress request %s", body)
 	}

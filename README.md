@@ -2,7 +2,7 @@
 
 SSH terminal chat for local models served by [Docker Model Runner](https://docs.docker.com/ai/model-runner/) (DMR). Connect with `ssh -p 2222 user@host` and you get this app instead of a shell.
 
-Version 1.4.3. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
+Version 1.4.4. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
 
 The container talks to DMR only over HTTP. It does not mount the Docker socket and it does not call the `docker` CLI, so it cannot start containers. Models are pulled through DMR's HTTP API from the Docker Hub screen (`p` on the model list), which can be turned off.
 
@@ -100,14 +100,16 @@ A help bar sits on the last row of every screen. It wraps or shortens on a narro
 | `ctrl+x` | chat | context panel: size, tokens in use, last reply speed. `r` resets the history after y/n, `c` compresses it. See Context |
 | `ctrl+e` | chat | open the review screen for file changes the model proposed: file list and diff side by side, `d` toggles diff and whole file. See Edits and downloads |
 | `ctrl+c` | chat | cancel the reply in progress. It does not exit |
+| ↑ / ↓ | chat | scroll the transcript one line. Shift, ctrl, and alt with the arrows do the same where the terminal sends them. ← / → stay in the input |
 | `pgup` / `pgdn`, `ctrl+u` / `ctrl+d` | chat | scroll the transcript by half a page |
-| `ctrl+↑` / `ctrl+↓`, `alt+↑` / `alt+↓` | chat | scroll the transcript one line. Plain ↑/↓ stay with the input |
-| `alt+m` | chat | turn mouse-wheel scrolling of the transcript on or off. Off by default so a drag still selects text for copy |
+| `ctrl+g` | chat | turn mouse-wheel scrolling off or on. On while the chat screen is open. `alt+m` does the same |
 | `ctrl+q` | every screen | unload if this is the last session, then close SSH |
 
 Closing the session, or the connection dropping, unloads every DMR runner when this was the last TUI session. SCP and SFTP are not counted. See Shared GPU.
 
-Scrolling the chat transcript up pauses follow as new tokens arrive; scrolling back to the bottom resumes it. `alt+m` turns on mouse tracking so the wheel scrolls the transcript (three lines per tick) when the pointer is over it, or after a click in it. Tracking is off by default, because it takes over the pointer and a normal drag no longer selects text. Most terminals still let you shift-drag to select while tracking is on; press `alt+m` again, or leave the chat screen, to turn it off and select as usual. `ctrl+↑`/`ctrl+↓` and `alt+↑`/`alt+↓` work in typical SSH terminals that send xterm modified-arrow sequences (`TERM=xterm-256color` and similar).
+Scrolling the chat transcript up pauses follow as new tokens arrive; scrolling back to the bottom resumes it. ↑ and ↓ scroll one line. The input is a single line, so those keys are not needed to move the cursor; ← and →, Home and End, and `ctrl+a` / `ctrl+e` do that. On a Mac, Control+↑ and Control+↓ are taken by Mission Control, and the Option key does not send Alt, so the plain arrow keys are the ones that arrive.
+
+The wheel scrolls the transcript three lines per tick while the pointer is over it. Mouse tracking is on for the chat screen and turns off on the way out, so other screens keep normal selection. A drag selects text with the Shift key held (Terminal, iTerm2, Ghostty, and most other terminals). `ctrl+g` turns tracking off so a drag selects without Shift, and turns it back on. `alt+m` is the same toggle on a keyboard that has Alt.
 
 The window can be resized. Finished assistant replies are rendered again at the new width.
 
@@ -551,7 +553,7 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 go test ./...
 go vet ./...
 go test -race ./...
-docker build -t ssh-llm-tui:1.4.3 .
+docker build -t ssh-llm-tui:1.4.4 .
 ```
 
 Go 1.24 or newer. The module downloads a newer toolchain if the system Go is older.
