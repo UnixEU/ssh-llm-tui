@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.5
+
+- Markdown replies start at the left edge, the same as raw text. Copying a code block no longer pastes the renderer's left margin in front of every line. Indentation that is part of the reply, such as nested YAML, is unchanged.
+
 ## 1.4.4
 
 - The chat transcript scrolls one line at a time with ↑ and ↓. Shift, ctrl, and alt with the arrows still scroll where the terminal sends those sequences. On a Mac, Control+arrow is taken by Mission Control and Option does not send Alt, so the plain arrows are the binding that arrives. Page scrolling with `pgup`/`pgdn` and `ctrl+u`/`ctrl+d` is unchanged. ← and → stay in the input.

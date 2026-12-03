@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestMarkdownRendersAtWidths(t *testing.T) {
@@ -58,6 +59,57 @@ func TestMarkdownRendersAtWidths(t *testing.T) {
 		if again != out {
 			t.Fatal("cached render changed")
 		}
+	}
+}
+
+func TestMarkdownStartsAtTheLeftEdge(t *testing.T) {
+	src := strings.Join([]string{
+		"# Heading",
+		"",
+		"A paragraph at the edge.",
+		"",
+		"- first",
+		"",
+		"```yaml",
+		"apiVersion: v1",
+		"metadata:",
+		"  name: my-app-svc",
+		"```",
+	}, "\n")
+	m := testModel(t)
+	plain := ansi.Strip(m.renderAssistantMarkdown(src, 80))
+	var sawVersion, sawName, sawParagraph, sawItem, sawHeading bool
+	for _, line := range strings.Split(plain, "\n") {
+		switch {
+		case strings.Contains(line, "apiVersion"):
+			sawVersion = true
+			if line != "apiVersion: v1" {
+				t.Fatalf("code line %q", line)
+			}
+		case strings.Contains(line, "my-app-svc"):
+			sawName = true
+			if line != "  name: my-app-svc" {
+				t.Fatalf("yaml indent %q", line)
+			}
+		case strings.Contains(line, "paragraph"):
+			sawParagraph = true
+			if line != "A paragraph at the edge." {
+				t.Fatalf("paragraph %q", line)
+			}
+		case strings.Contains(line, "first"):
+			sawItem = true
+			if strings.HasPrefix(line, " ") {
+				t.Fatalf("list item %q", line)
+			}
+		case strings.Contains(line, "Heading"):
+			sawHeading = true
+			if strings.HasPrefix(line, " ") {
+				t.Fatalf("heading %q", line)
+			}
+		}
+	}
+	if !sawVersion || !sawName || !sawParagraph || !sawItem || !sawHeading {
+		t.Fatalf("missing lines:\n%s", plain)
 	}
 }
 

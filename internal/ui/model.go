@@ -251,7 +251,7 @@ func New(opts Options) *Model {
 		opts.User = "guest"
 	}
 	if strings.TrimSpace(opts.Version) == "" {
-		opts.Version = "1.4.4"
+		opts.Version = "1.4.5"
 	}
 	if opts.Budget <= 0 {
 		opts.Budget = uploads.DefaultBudget

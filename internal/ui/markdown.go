@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/glamour"
+	glamouransi "github.com/charmbracelet/glamour/ansi"
+	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -51,7 +53,7 @@ func (m *Model) glamourRender(src string, width int) (string, error) {
 			wrap = 8
 		}
 		r, err = glamour.NewTermRenderer(
-			glamour.WithStandardStyle("dark"),
+			glamour.WithStyles(chatMarkdownStyle()),
 			glamour.WithWordWrap(wrap),
 			glamour.WithColorProfile(termenv.ANSI256),
 			glamour.WithTableWrap(true),
@@ -68,6 +70,22 @@ func (m *Model) glamourRender(src string, width int) (string, error) {
 	return strings.Trim(out, "\n"), nil
 }
 
+// chatMarkdownStyle is the dark style with no left margin. Glamour's
+// built-in dark style indents the document by two columns and a code
+// block by two more. Those spaces are characters, so copying a reply
+// pastes them in front of every line. Indentation that belongs to the
+// reply, such as nested YAML, is left as the model wrote it.
+func chatMarkdownStyle() glamouransi.StyleConfig {
+	style := styles.DarkStyleConfig
+	none := uint(0)
+	style.Document.Margin = &none
+	style.CodeBlock.Margin = &none
+	// The H1 badge pads the heading with a space on each side.
+	style.H1.Prefix = ""
+	style.H1.Suffix = ""
+	return style
+}
+
 func (m *Model) markdownPlain(src string, width int) string {
 	return m.theme.assistant.Width(width).Render(src)
 }
@@ -79,8 +97,23 @@ func clipMarkdown(s string, width int) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		if lipgloss.Width(line) > width {
-			lines[i] = ansi.Truncate(line, width, "…")
+			line = ansi.Truncate(line, width, "…")
 		}
+		// The style pads every line out to the chat width. Those spaces
+		// copy along with the text, so drop only the trailing ones.
+		lines[i] = trimTrailingCells(line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func trimTrailingCells(line string) string {
+	plain := ansi.Strip(line)
+	trimmed := strings.TrimRight(plain, " ")
+	if trimmed == plain {
+		return line
+	}
+	if trimmed == "" {
+		return ""
+	}
+	return ansi.Truncate(line, ansi.StringWidth(trimmed), "")
 }
