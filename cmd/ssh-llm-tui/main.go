@@ -236,6 +236,9 @@ func probeBackend(logger *log.Logger, e *registry.Entry) {
 	if backend.Has(e.Backend, backend.CapPull) {
 		noun = "pulled"
 	}
+	if d, ok := backend.Unwrap(e.Backend).(interface{ Describe() string }); ok {
+		label += " [" + d.Describe() + "]"
+	}
 	logger.Printf("%s reachable (%d model(s) %s)", label, len(models), noun)
 }
 

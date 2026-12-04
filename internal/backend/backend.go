@@ -65,6 +65,26 @@ type Puller interface {
 	Pull(ctx context.Context, ref string, fn func(PullProgress)) error
 }
 
+// Detecting is a backend whose features depend on what it finds on the
+// server, such as a llama.cpp server in router or single-model mode. Its
+// Caps may grow or shrink after a call to the server; MaxCaps is every
+// feature it could report. Config narrows against MaxCaps.
+type Detecting interface {
+	MaxCaps() Caps
+}
+
+// MaxCaps is every feature b could offer: MaxCaps for a Detecting backend,
+// Caps for any other. Zero for nil.
+func MaxCaps(b Backend) Caps {
+	if b == nil {
+		return 0
+	}
+	if d, ok := b.(Detecting); ok {
+		return d.MaxCaps()
+	}
+	return b.Caps()
+}
+
 // Caps is a set of backend features.
 type Caps uint32
 

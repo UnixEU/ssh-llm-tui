@@ -290,15 +290,15 @@ backends:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `name` | required | unique name, 1-40 letters, digits, `.`, `-` or `_` |
-| `type` | required | `dmr` or `openai`. `llamacpp` and `auto` are reserved and are refused with "not supported yet" |
-| `url` | required | `http` or `https` address. No user name, password, query or fragment. `dmr` takes the origin; `openai` takes the API base up to `/v1`, and `/models` and `/chat/completions` are appended |
+| `type` | required | `dmr`, `llamacpp` or `openai`. `auto` is reserved and is refused with "not supported yet" |
+| `url` | required | `http` or `https` address. No user name, password, query or fragment. `dmr` takes the origin. `llamacpp` takes the address `llama-server` answers on, such as `http://llama.example.internal:8080`; a trailing `/v1` is dropped and a reverse-proxy path is kept. `openai` takes the API base up to `/v1`, and `/models` and `/chat/completions` are appended |
 | `default` | only entry | the backend a session starts on. Exactly one, unless there is a single entry or `DEFAULT_BACKEND` names it |
-| `manage_lifecycle` | `true` for `dmr` | the app may unload models when the last session ends and on `ctrl+n`. Set `false` for a server other clients share |
+| `manage_lifecycle` | `true` for `dmr`, `false` otherwise | the app may unload models when the last session ends and on `ctrl+n`. Set `false` for a server other clients share. On a `llamacpp` router only the models this app loaded are unloaded |
 | `local_resources` | `false` | the server runs on this host, so the GPU panel and the memory check apply. Set `true` for a runner on this host |
 | `request_timeout`, `warm_timeout` | `60s`, `10m` | per-backend timeouts |
-| `api_key_env`, `api_key_file` | none | name of an environment variable, or path of a file such as a Docker secret, that holds an API key. Sent as `Authorization: Bearer`. `openai` only |
+| `api_key_env`, `api_key_file` | none | name of an environment variable, or path of a file such as a Docker secret, that holds an API key. Sent as `Authorization: Bearer`. `llamacpp` (for `--api-key`) and `openai`; `dmr` takes none |
 | `stream_usage` | `auto` | `auto`, `on` or `off`: ask for token counts (`stream_options.include_usage`). `auto` asks, and stops asking after the server rejects the field with a 400 that names it. When unset, `CONTEXT_USAGE=off` means `off` |
-| `context_window` | none | context size in tokens for the gauge, since an OpenAI-style API cannot report it. `openai` only |
+| `context_window` | none | context size in tokens for the gauge when the server cannot report it: always for `openai`, and for a `llamacpp` router model that is not loaded yet. Not for `dmr` |
 | `tls.ca_file` | none | PEM bundle trusted in addition to the system roots. `https` only |
 | `tls.insecure_skip_verify` | `false` | turn certificate checks off. Not advised; logged at startup |
 | `allow_insecure_key` | `false` | allow the key over plain `http` to a host that is not loopback |
@@ -309,6 +309,12 @@ Rules:
 - With `backends` set, `dmr.*` is legacy and ignored. `DMR_BASE_URL`, `DMR_REQUEST_TIMEOUT` and `DMR_WARM_TIMEOUT` then override the default backend only, and only when it is a `dmr` backend. The startup log says so.
   The shipped compose files set `DMR_BASE_URL` and both timeouts, so remove those lines when you list backends, or they override your default backend's URL.
 - An `openai` backend offers chat and the model list. The server loads and configures its own models, so there is no load, unload, pull, context or placement setting, `local_resources` and `manage_lifecycle: true` are refused for it, the Hub search and `ctrl+o` are hidden, `ctrl+n` goes back to the list, and the GPU panel is replaced by `remote backend`. The context gauge shows the percentage only when `context_window` is set.
+- A `llamacpp` backend talks to llama.cpp's own server, `llama-server`, and finds out on the first model list which mode it runs in, from `GET /props` (a router answers with `role: router`):
+  - Router mode (`--models-dir`, `--models-preset` or the model cache, no `-m`): the list comes from `GET /models` with each model's state (`loaded`, `loading`, `sleeping`, `failed to load`); downloads in progress are left out. Selecting a model loads it with `POST /models/load` and waits until the router reports it `loaded` (up to `warm_timeout`). With `manage_lifecycle: true`, `ctrl+n` and the last session leaving unload with `POST /models/unload`, but only models this app loaded and that are not serving a request (`/slots`); models loaded by anyone else are left alone.
+  - Single-model mode (`-m`): the one model from `GET /v1/models`. It is loaded already, so selecting it goes straight to chat, and there is nothing to unload.
+  - Both modes: chat at `/v1/chat/completions`; the context gauge uses the per-slot context from `GET /props` (`--ctx-size` divided by `--parallel`), asked of a router child with `?model=…&autoload=false` so it never loads a model. Without it, `context_window` is used, then the model's trained maximum.
+  - There is no pull, no context or placement setting (the server's arguments or preset file fix them), and no memory check before a load: the server has its own (`--models-memory-margin`). `local_resources: true` shows this host's GPU panel when the server runs here.
+  - Failures are named: an unknown model, a model the router has not loaded (`--no-models-autoload`), a load that failed (the reason, such as out of memory or an architecture or pre-tokenizer the build does not know yet, is in the server's log), a request larger than the slot's context, a server still loading, and no free slot. Hints point at the server's settings and at updating llama.cpp. Tested against llama.cpp build b12995.
 - A key is sent over `https`, or over `http` to `localhost` and other loopback addresses. Over plain `http` to any other host it is refused at startup unless `allow_insecure_key: true`.
 - A redirect to another host is never followed. When a key is set no redirect is followed at all, so the key is never sent anywhere else. Without a key, redirects inside the same origin are followed (up to five).
 - Failures are named: a rejected key (401, 403), an unknown model or wrong URL (404), a rate limit (429, with `Retry-After`), a server that cannot be reached, a certificate problem, and a refused redirect each get a short cause and a hint. `e` shows the full error with any echoed key replaced by `***`.
@@ -483,7 +489,7 @@ The runtime image is Debian (glibc) so the NVIDIA toolkit can inject `nvidia-smi
 
 ## Context
 
-The chat title shows how much of the model's context the conversation uses: `ai/gpt-oss:20b · ctx 12.4k/32k 38% · GPU`. The size is the one chosen with the context picker, otherwise the size configured in DMR (`GET /engines/_configure`), otherwise the model's maximum from the model list, otherwise `?`. The count after each reply is the backend's own (`usage.prompt_tokens + completion_tokens`, or llama.cpp `timings`). A `~` marks an estimate (about four bytes per token) for text added since the last reply, or before the first one. From `CONTEXT_WARN_PCT` (80%) the gauge adds `⚠ ctrl+x`.
+The chat title shows how much of the model's context the conversation uses: `ai/gpt-oss:20b · ctx 12.4k/32k 38% · GPU`. The size is the one chosen with the context picker, otherwise the size configured in DMR (`GET /engines/_configure`) or, on a `llamacpp` backend, the server's per-slot context (`GET /props`), otherwise `context_window`, otherwise the model's maximum from the model list, otherwise `?`. The count after each reply is the backend's own (`usage.prompt_tokens + completion_tokens`, or llama.cpp `timings`). A `~` marks an estimate (about four bytes per token) for text added since the last reply, or before the first one. From `CONTEXT_WARN_PCT` (80%) the gauge adds `⚠ ctrl+x`.
 
 `ctrl+x` opens the context panel: size and where it comes from, tokens in use with a bar, the last reply (prompt, cached prompt, reply tokens, tokens per second) and an estimate per part (system prompt, files, chat, summary).
 

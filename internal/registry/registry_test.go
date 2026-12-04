@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
@@ -236,7 +238,7 @@ func TestBuildErrorsNeverCarryTheKey(t *testing.T) {
 
 func TestUnsupportedTypeIsRefused(t *testing.T) {
 	cfg := load(t, "backends:\n  - {name: a, type: dmr, url: 'http://a.example:1'}\n", nil)
-	cfg.Backends[0].Type = config.TypeLlamaCpp
+	cfg.Backends[0].Type = config.TypeAuto
 	_, err := New(context.Background(), cfg, Options{})
 	if err == nil || !strings.Contains(err.Error(), "not supported yet") {
 		t.Fatalf("error %v", err)
@@ -331,5 +333,106 @@ func TestStreamUsageSettingReachesTheBackend(t *testing.T) {
 		if len(raw) != 1 || strings.Contains(raw[0], "include_usage") != tc.want {
 			t.Fatalf("%s %v: sent %v", tc.yaml, tc.env, raw)
 		}
+	}
+}
+
+// fakeRouter is a minimal llama-server in router mode: one model, "m",
+// that loads at once.
+type fakeRouter struct {
+	mu      sync.Mutex
+	status  string
+	unloads int
+}
+
+func (f *fakeRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.URL.Path {
+	case "/props":
+		if r.URL.Query().Get("model") != "" {
+			_, _ = io.WriteString(w, `{"default_generation_settings":{"n_ctx":4096},"total_slots":1,"model_alias":"m"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"role":"router","model_path":"none","default_generation_settings":{"n_ctx":0},"build_info":"b1"}`)
+	case "/models":
+		_, _ = fmt.Fprintf(w, `{"data":[{"id":"m","status":{"value":%q}}]}`, f.status)
+	case "/models/load":
+		f.status = "loaded"
+		_, _ = io.WriteString(w, `{"success":true}`)
+	case "/models/unload":
+		f.status = "unloaded"
+		f.unloads++
+		_, _ = io.WriteString(w, `{"success":true}`)
+	case "/slots":
+		_, _ = io.WriteString(w, `[{"id":0,"is_processing":false}]`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *fakeRouter) unloadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unloads
+}
+
+func TestLlamaCppRouterUnloadFollowsManageLifecycle(t *testing.T) {
+	shared := &fakeRouter{status: "unloaded"}
+	owned := &fakeRouter{status: "unloaded"}
+	s1, s2 := httptest.NewServer(shared), httptest.NewServer(owned)
+	defer s1.Close()
+	defer s2.Close()
+	cfg := load(t, `
+backends:
+  - {name: local, type: dmr, url: 'http://a.example:1', default: true}
+  - {name: shared, type: llamacpp, url: '`+s1.URL+`'}
+  - {name: mine, type: llamacpp, url: '`+s2.URL+`', manage_lifecycle: true, local_resources: true, context_window: 8192}
+`, nil)
+	r := build(t, cfg)
+	es, _ := r.Get("shared")
+	em, _ := r.Get("mine")
+	if es.Kind != "llamacpp" || es.ManageLifecycle || es.LocalResources || es.Pulls != nil {
+		t.Fatalf("shared %+v", es)
+	}
+	if !em.ManageLifecycle || !em.LocalResources || em.Learned == nil || em.Pulls != nil {
+		t.Fatalf("mine %+v", em)
+	}
+	// Before the first contact the mode is unknown: chat and list only.
+	if backend.Has(em.Backend, backend.CapLoad) || backend.Has(em.Backend, backend.CapUnload) {
+		t.Fatalf("caps before contact %v", em.Backend.Caps())
+	}
+	for _, e := range []*Entry{es, em} {
+		if _, err := e.Backend.ListModels(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := backend.CapChat | backend.CapListModels | backend.CapLoad | backend.CapReadCtx | backend.CapRunning
+	if es.Backend.Caps() != want {
+		t.Fatalf("shared caps %v", es.Backend.Caps())
+	}
+	if em.Backend.Caps() != want|backend.CapUnload|backend.CapLocalResources {
+		t.Fatalf("mine caps %v", em.Backend.Caps())
+	}
+	for _, e := range []*Entry{es, em} {
+		l, ok := backend.LoaderOf(e.Backend)
+		if !ok {
+			t.Fatalf("%s: no loader", e.Name)
+		}
+		if err := l.Warm(context.Background(), "m"); err != nil {
+			t.Fatal(err)
+		}
+		e.Tracker.Enter()
+		e.Tracker.Leave()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for owned.unloadCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if owned.unloadCount() != 1 {
+		t.Fatal("the last session leaving did not unload the model this app loaded")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if shared.unloadCount() != 0 {
+		t.Fatal("a shared server was unloaded without manage_lifecycle")
 	}
 }

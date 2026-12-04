@@ -45,6 +45,17 @@ const (
 	CauseTLS
 	// CauseRedirect is a redirect that was refused.
 	CauseRedirect
+	// CauseNotLoaded is a model the server knows but has not loaded, and
+	// will not load for this request (llama.cpp router without autoload,
+	// or a model it unloaded).
+	CauseNotLoaded
+	// CauseLoadFailed is a model the server tried to load and could not.
+	// The reason is in the server's own log.
+	CauseLoadFailed
+	// CauseLoading is a server that is still loading its model (HTTP 503).
+	CauseLoading
+	// CauseNoSlot is a server whose every slot is busy.
+	CauseNoSlot
 )
 
 // Report is a classified error, with the lines worth showing first.
@@ -55,6 +66,10 @@ type Report struct {
 	KeyLines  []string
 	// Summary is a short cause, without a suggested fix.
 	Summary string
+	// Kind is the backend type that returned the error, such as
+	// "llamacpp", when it tagged the error. Hints can then name the right
+	// fix. Empty for untagged errors.
+	Kind string
 }
 
 var (
@@ -99,6 +114,10 @@ func Diagnose(err error) Report {
 	}
 	if errors.Is(err, ErrRunnerBusy) {
 		return Report{Cause: CauseBusy, Summary: "another session is using this model"}
+	}
+	var ce *ClassifiedError
+	if errors.As(err, &ce) {
+		return ce.report()
 	}
 	if r, ok := diagnoseTransport(err); ok {
 		return r

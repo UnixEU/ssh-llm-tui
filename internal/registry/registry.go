@@ -18,6 +18,7 @@ import (
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/llamacpp"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/openai"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
@@ -84,7 +85,7 @@ type Registry struct {
 
 // New builds every backend in cfg. ctx bounds the pull queues.
 func New(ctx context.Context, cfg config.Config, opts Options) (*Registry, error) {
-	factories := map[string]Factory{config.TypeDMR: newDMR, config.TypeOpenAI: newOpenAI}
+	factories := map[string]Factory{config.TypeDMR: newDMR, config.TypeLlamaCpp: newLlamaCpp, config.TypeOpenAI: newOpenAI}
 	for k, f := range opts.Factories {
 		factories[k] = f
 	}
@@ -130,13 +131,21 @@ func (r *Registry) build(ctx context.Context, cfg config.Config, bc config.Backe
 		URL:             secret.RedactURL(bc.URL),
 		Backend:         be,
 		Gate:            gpu.New(),
-		ManageLifecycle: backend.Has(be, backend.CapUnload),
-		LocalResources:  backend.Has(be, backend.CapLocalResources),
+		ManageLifecycle: backend.MaxCaps(be).Has(backend.CapUnload),
+		LocalResources:  backend.MaxCaps(be).Has(backend.CapLocalResources),
 		Resolver:        fit.NewResolver(nil),
 	}
 	var unloader backend.Unloader
-	if u, ok := backend.UnloaderOf(be); ok {
-		unloader = u
+	if e.ManageLifecycle {
+		// A llama.cpp server only offers unload once it is found in router
+		// mode, so look the feature up at unload time.
+		unloader = session.UnloadFunc(func(ctx context.Context) (int, error) {
+			u, ok := backend.UnloaderOf(be)
+			if !ok {
+				return 0, nil
+			}
+			return u.UnloadAll(ctx)
+		})
 	}
 	e.Tracker = session.New(session.Options{
 		Gate:    e.Gate,
@@ -187,6 +196,20 @@ func newDMR(b config.Backend, cfg config.Config) (backend.Backend, error) {
 		RequestTimeout:     b.RequestTimeout.Duration(),
 		WarmTimeout:        b.WarmTimeout.Duration(),
 		StreamUsage:        usageMode(b, cfg),
+		CAFile:             b.TLS.CAFile,
+		InsecureSkipVerify: b.TLS.InsecureSkipVerify,
+	})
+}
+
+func newLlamaCpp(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	return llamacpp.New(llamacpp.Options{
+		BaseURL:            b.URL,
+		APIKey:             b.APIKey,
+		AllowInsecureKey:   b.AllowInsecureKey,
+		RequestTimeout:     b.RequestTimeout.Duration(),
+		WarmTimeout:        b.WarmTimeout.Duration(),
+		StreamUsage:        usageMode(b, cfg),
+		ContextWindow:      b.ContextWindow,
 		CAFile:             b.TLS.CAFile,
 		InsecureSkipVerify: b.TLS.InsecureSkipVerify,
 	})
