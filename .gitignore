@@ -40,3 +40,6 @@ go.work.sum
 ssh_host_*
 authorized_keys
 *.pem
+
+# Local API key for the OpenAI compose example. Never commit a real key.
+/backend_api_key

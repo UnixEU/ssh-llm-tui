@@ -1,0 +1,33 @@
+# Example config for docker-compose.openai.yml. Mounted at /config/config.yaml.
+# The API key is read from a Docker secret, never from this file.
+# Placeholders only. See "Backends" in the README.
+
+server:
+  host: 0.0.0.0
+  port: 2222
+  host_key_path: /data/hostkeys/ssh_host_ed25519_key
+  auth_mode: open
+  authorized_keys_path: ""
+
+backends:
+  - name: hosted
+    type: openai
+    url: https://api.example.com/v1
+    default: true
+    api_key_file: /run/secrets/backend_api_key
+    stream_usage: auto
+    context_window: 131072
+
+welcome:
+  title: ssh-llm-tui
+  banner_file: ""
+  message: |
+    Welcome. This session chats with a remote OpenAI-compatible API.
+
+    Press b to see the backends, or any other key for the model list.
+  hint: Press any key to continue
+
+backend_policy:
+  custom_urls: "off"
+  allow_hosts: []
+  probe_timeout: 5s
