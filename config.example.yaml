@@ -29,9 +29,11 @@ dmr:
 # it. A key is never written here: name the variable or the file that holds
 # it. A field that looks like an inline key is refused.
 #
-# Types: dmr, and openai (any server with the OpenAI-style /models and
-# /chat/completions routes, chat and model list only). llamacpp and auto
-# are reserved and are refused with "not supported yet".
+# Types: dmr; llamacpp (llama.cpp's llama-server: a router loads and
+# unloads models, a single-model server serves its one model); and openai
+# (any server with the OpenAI-style /models and /chat/completions routes,
+# chat and model list only). auto is reserved and is refused with "not
+# supported yet".
 #
 # backends:
 #   - name: local-dmr          # unique; DEFAULT_BACKEND refers to it
@@ -44,6 +46,16 @@ dmr:
 #                              # apply; default false for a listed backend
 #     request_timeout: 60s     # default: the shipped dmr.request_timeout
 #     warm_timeout: 10m
+#
+#   - name: llama-router
+#     type: llamacpp           # llama-server, router or single-model mode,
+#                              # found on connect
+#     url: http://llama.example.internal:8080
+#     # api_key_env: LLAMA_API_KEY  # for llama-server --api-key; needs an
+#     #                             # https url, or allow_insecure_key
+#     manage_lifecycle: false  # true: unload the models this app loaded
+#     context_window: 32768    # optional, for a router model not loaded yet
+#     warm_timeout: 10m        # a router load waits up to this long
 #
 #   - name: hosted
 #     type: openai

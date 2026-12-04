@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 )
@@ -34,4 +35,51 @@ func RedirectHost(u *url.URL) string {
 		return ""
 	}
 	return u.Host
+}
+
+// ClassifiedError is an error a backend has tagged with its kind and, when
+// it knows better than the generic heuristics, with the cause. Diagnose
+// uses the cause as given and fills in the rest from the wrapped error.
+type ClassifiedError struct {
+	// Kind is the backend type, such as "llamacpp".
+	Kind string
+	// Cause is the backend's own classification. CauseOther leaves it to
+	// Diagnose.
+	Cause Cause
+	// Summary replaces the generic summary when Cause is set.
+	Summary string
+	// Err is the underlying error. It is never nil.
+	Err error
+}
+
+func (e *ClassifiedError) Error() string {
+	if e.Err == nil {
+		return e.Summary
+	}
+	return e.Err.Error()
+}
+
+func (e *ClassifiedError) Unwrap() error { return e.Err }
+
+func (e *ClassifiedError) report() Report {
+	var r Report
+	if e.Err != nil {
+		r = Diagnose(e.Err)
+	}
+	if e.Cause != CauseOther {
+		r.Cause = e.Cause
+		if e.Summary != "" {
+			r.Summary = e.Summary
+		}
+		// Lead with the server's own message rather than the whole
+		// request line and JSON.
+		var he *HTTPError
+		if errors.As(e.Err, &he) {
+			if lines := bodyLines(he.Body); len(lines) > 0 {
+				r.KeyLines = lines
+			}
+		}
+	}
+	r.Kind = e.Kind
+	return r
 }

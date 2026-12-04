@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -150,3 +152,77 @@ func TestNarrowedCallsWithoutImplementationFail(t *testing.T) {
 type loaderUnloader struct{ loader }
 
 func (loaderUnloader) UnloadAll(context.Context) (int, error) { return 1, nil }
+
+// detecting reports more features once it has "found" them.
+type detecting struct {
+	loaderUnloader
+	found *bool
+}
+
+func (d detecting) Caps() Caps {
+	if *d.found {
+		return CapChat | CapLoad | CapUnload
+	}
+	return CapChat
+}
+
+func (detecting) MaxCaps() Caps { return CapChat | CapLoad | CapUnload }
+
+func TestNarrowAppliesToFeaturesFoundLater(t *testing.T) {
+	found := false
+	d := detecting{found: &found}
+	n := Narrow(d, CapUnload)
+	if n == Backend(d) {
+		t.Fatal("a detecting backend must be wrapped even before it reports the dropped feature")
+	}
+	if MaxCaps(n) != CapChat|CapLoad || MaxCaps(d) != CapChat|CapLoad|CapUnload || MaxCaps(nil) != 0 {
+		t.Fatalf("MaxCaps %v", MaxCaps(n))
+	}
+	if n.Caps() != CapChat {
+		t.Fatalf("before %v", n.Caps())
+	}
+	found = true
+	if n.Caps() != CapChat|CapLoad {
+		t.Fatalf("after %v", n.Caps())
+	}
+	if _, ok := UnloaderOf(n); ok {
+		t.Fatal("unload came back after detection")
+	}
+	if _, ok := LoaderOf(n); !ok {
+		t.Fatal("load lost")
+	}
+	// A static backend's MaxCaps is its Caps.
+	if MaxCaps(chatOnly{caps: CapChat | CapPull}) != CapChat|CapPull {
+		t.Fatal("static MaxCaps")
+	}
+}
+
+func TestClassifiedErrorReport(t *testing.T) {
+	he := &HTTPError{Op: "chat", Path: "/v1/chat/completions", Status: 500, Body: `{"error":{"message":"model name=x failed to load"}}`}
+	err := &ClassifiedError{Kind: "llamacpp", Cause: CauseLoadFailed, Summary: "the server could not load the model", Err: he}
+	r := Diagnose(fmt.Errorf("wrapped: %w", err))
+	if r.Cause != CauseLoadFailed || r.Kind != "llamacpp" || r.Summary != "the server could not load the model" {
+		t.Fatalf("report %+v", r)
+	}
+	if len(r.KeyLines) != 1 || r.KeyLines[0] != "model name=x failed to load" {
+		t.Fatalf("key lines %v", r.KeyLines)
+	}
+	if err.Error() != he.Error() || !errors.Is(err, he) {
+		t.Fatal("the underlying error must show and unwrap")
+	}
+	// Without a cause the generic classifier decides, and the kind stays.
+	plain := &ClassifiedError{Kind: "llamacpp", Err: &HTTPError{Status: 401, Body: "no"}}
+	if r := Diagnose(plain); r.Cause != CauseAuth || r.Kind != "llamacpp" {
+		t.Fatalf("report %+v", r)
+	}
+	if (&ClassifiedError{Summary: "s"}).Error() != "s" {
+		t.Fatal("nil Err")
+	}
+}
+
+func TestModelSummaryLeadsWithState(t *testing.T) {
+	m := Model{State: "loaded", Parameters: "8B", ContextWindow: 4096}
+	if got := m.Summary(); got != "loaded · 8B · ctx 4096" {
+		t.Fatalf("summary %q", got)
+	}
+}

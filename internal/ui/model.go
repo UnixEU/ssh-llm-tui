@@ -945,6 +945,11 @@ func (m *Model) imagesAllowed() bool {
 	if m.noVision[id] {
 		return false
 	}
+	for _, mod := range m.models {
+		if mod.ID == id && mod.NoVision {
+			return false
+		}
+	}
 	return true
 }
 

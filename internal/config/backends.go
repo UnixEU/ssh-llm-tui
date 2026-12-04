@@ -25,7 +25,7 @@ const (
 var knownTypes = []string{TypeDMR, TypeLlamaCpp, TypeOpenAI, TypeAuto}
 
 // supportedTypes are the types this release can build.
-var supportedTypes = map[string]bool{TypeDMR: true, TypeOpenAI: true}
+var supportedTypes = map[string]bool{TypeDMR: true, TypeLlamaCpp: true, TypeOpenAI: true}
 
 // LegacyBackendName is the name of the backend built from dmr.base_url and
 // the DMR_* variables when the file has no backends list.
@@ -36,10 +36,12 @@ const LegacyBackendName = "default"
 type Backend struct {
 	// Name is unique and is what DEFAULT_BACKEND refers to.
 	Name string `yaml:"name"`
-	// Type is dmr, llamacpp, openai or auto. Only dmr is supported so far.
+	// Type is dmr, llamacpp, openai or auto. auto is not supported yet.
 	Type string `yaml:"type"`
-	// URL is the server's address. dmr and llamacpp take an origin; openai
-	// takes the base up to /v1. It may not carry user info or a query.
+	// URL is the server's address. dmr takes an origin; llamacpp takes the
+	// address llama-server answers on (a trailing /v1 is dropped, a
+	// reverse-proxy prefix is kept); openai takes the base up to /v1. It
+	// may not carry user info or a query.
 	URL string `yaml:"url"`
 	// Default marks the backend a new session starts on.
 	Default bool `yaml:"default"`
@@ -65,8 +67,10 @@ type Backend struct {
 	// asking after the server rejects the field. Default: chat.context_usage
 	// off means off, otherwise auto.
 	StreamUsage string `yaml:"stream_usage"`
-	// ContextWindow is the context size, in tokens, shown in the gauge for
-	// a backend whose API cannot report it. openai only. 0 means unknown.
+	// ContextWindow is the context size, in tokens, shown in the gauge
+	// when the server cannot report it: always for openai, and for a
+	// llamacpp router model that is not loaded. Not for dmr. 0 means
+	// unknown.
 	ContextWindow int `yaml:"context_window"`
 	// TLS sets how an https URL is verified.
 	TLS BackendTLS `yaml:"tls"`
@@ -435,8 +439,8 @@ func (c *Config) checkBackendOptions(b *Backend, where string) error {
 	if b.ContextWindow < 0 || b.ContextWindow > maxContextWindow {
 		return fmt.Errorf("%s: context_window must be between 0 and %d", where, maxContextWindow)
 	}
-	if b.ContextWindow > 0 && b.Type != TypeOpenAI {
-		return fmt.Errorf("%s: context_window applies to type openai; type %s reports its own", where, b.Type)
+	if b.ContextWindow > 0 && b.Type != TypeOpenAI && b.Type != TypeLlamaCpp {
+		return fmt.Errorf("%s: context_window applies to types openai and llamacpp; type %s reports its own", where, b.Type)
 	}
 	if b.Type == TypeOpenAI {
 		if b.LocalResources != nil && *b.LocalResources {

@@ -12,19 +12,21 @@ var ErrNotOffered = errors.New("the backend does not offer this feature")
 // Narrow returns b with the features in drop removed from Caps. Config uses
 // it to turn off what the backend could do, such as unloading models on a
 // shared server. The result still implements every optional interface, but
-// callers only reach one through its capability, which is now off.
+// callers only reach one through its capability, which is now off. The
+// drop applies to whatever the backend reports later too, so a Detecting
+// backend that finds more features on the server stays narrowed.
 // With nothing to drop, b is returned unchanged.
 func Narrow(b Backend, drop Caps) Backend {
 	if b == nil {
 		return nil
 	}
 	if n, ok := b.(*narrowed); ok {
-		return &narrowed{Backend: n.Backend, caps: n.caps &^ drop}
+		return &narrowed{Backend: n.Backend, drop: n.drop | drop}
 	}
-	if b.Caps()&drop == 0 {
+	if MaxCaps(b)&drop == 0 {
 		return b
 	}
-	return &narrowed{Backend: b, caps: b.Caps() &^ drop}
+	return &narrowed{Backend: b, drop: drop}
 }
 
 // Unwrap returns the backend behind Narrow, or b itself.
@@ -37,10 +39,13 @@ func Unwrap(b Backend) Backend {
 
 type narrowed struct {
 	Backend
-	caps Caps
+	drop Caps
 }
 
-func (n *narrowed) Caps() Caps { return n.caps }
+func (n *narrowed) Caps() Caps { return n.Backend.Caps() &^ n.drop }
+
+// MaxCaps is the wrapped backend's MaxCaps without the dropped features.
+func (n *narrowed) MaxCaps() Caps { return MaxCaps(n.Backend) &^ n.drop }
 
 func (n *narrowed) Warm(ctx context.Context, model string) error {
 	if l, ok := n.Backend.(Loader); ok {

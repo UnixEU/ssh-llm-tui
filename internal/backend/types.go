@@ -24,11 +24,21 @@ type Model struct {
 	Architecture  string
 	Size          string
 	ContextWindow int
+	// State is what the server reports about the model when it differs by
+	// model, such as "loaded" or "failed to load" on a llama.cpp router.
+	// Empty when the backend does not say.
+	State string
+	// NoVision is true when the backend reports that the model takes no
+	// images. False means it may, or that the backend does not say.
+	NoVision bool
 }
 
 // Summary is a short second line for the picker.
 func (m Model) Summary() string {
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 6)
+	if m.State != "" {
+		parts = append(parts, m.State)
+	}
 	if m.Parameters != "" {
 		parts = append(parts, m.Parameters)
 	}

@@ -190,17 +190,16 @@ func TestBackendValidationErrors(t *testing.T) {
 		{"duplicate", "backends:\n  - {name: a, type: dmr, url: 'http://a.example:1'}\n  - {name: A, type: dmr, url: 'http://b.example:1', default: true}\n", "used twice"},
 		{"unknown type", entry("{name: a, type: ollama, url: 'http://a.example:1'}"), `type "ollama" must be one of`},
 		{"no type", entry("{name: a, url: 'http://a.example:1'}"), "must be one of"},
-		{"llamacpp", entry("{name: a, type: llamacpp, url: 'http://a.example:1'}"), `type "llamacpp" is not supported yet (available: dmr, openai)`},
 		{"stream usage", entry("{name: a, type: openai, url: 'https://a.example/v1', stream_usage: sometimes}"), "stream_usage"},
 		{"negative window", entry("{name: a, type: openai, url: 'https://a.example/v1', context_window: -1}"), "context_window must be between"},
 		{"huge window", entry("{name: a, type: openai, url: 'https://a.example/v1', context_window: 999999999}"), "context_window must be between"},
-		{"window on dmr", entry("{name: a, type: dmr, url: 'http://a.example:1', context_window: 4096}"), "context_window applies to type openai"},
+		{"window on dmr", entry("{name: a, type: dmr, url: 'http://a.example:1', context_window: 4096}"), "context_window applies to types openai and llamacpp"},
 		{"openai local", entry("{name: a, type: openai, url: 'https://a.example/v1', local_resources: true}"), "local_resources does not apply"},
 		{"openai lifecycle", entry("{name: a, type: openai, url: 'https://a.example/v1', manage_lifecycle: true}"), "manage_lifecycle does not apply"},
 		{"tls on http", entry("{name: a, type: openai, url: 'http://a.example/v1', tls: {insecure_skip_verify: true}}"), "tls settings need an https url"},
 		{"missing ca", entry("{name: a, type: openai, url: 'https://a.example/v1', tls: {ca_file: /nonexistent/ca.pem}}"), "ca_file"},
 		{"key over http", entry("{name: a, type: openai, url: 'http://a.example/v1', api_key_env: K}"), "over plain http to a.example"},
-		{"auto", entry("{name: a, type: auto, url: 'http://a.example:1'}"), `type "auto" is not supported yet`},
+		{"auto", entry("{name: a, type: auto, url: 'http://a.example:1'}"), `type "auto" is not supported yet (available: dmr, llamacpp, openai)`},
 		{"no url", entry("{name: a, type: dmr}"), "url: is empty"},
 		{"ftp url", entry("{name: a, type: dmr, url: 'ftp://a.example'}"), "http:// or https://"},
 		{"no host", entry("{name: a, type: dmr, url: 'http://'}"), "missing a host"},
@@ -362,6 +361,10 @@ func TestExampleBackendsBlockLoads(t *testing.T) {
 	if !ok || h.Type != TypeOpenAI || h.ContextWindow != 131072 || !h.HasKey() || h.StreamUsage != "auto" {
 		t.Fatalf("hosted %+v", h)
 	}
+	l, ok := cfg.Backend("llama-router")
+	if !ok || l.Type != TypeLlamaCpp || l.Manages() || l.Local() || l.HasKey() || l.ContextWindow != 32768 {
+		t.Fatalf("llama-router %+v", l)
+	}
 }
 
 // formatAll prints v with every common verb, as a log call might.
@@ -463,5 +466,53 @@ func TestStreamUsageDefaultsFollowChatSetting(t *testing.T) {
 	}
 	if got := cfg.DefaultBackendConfig().StreamUsage; got != "" {
 		t.Fatalf("stream_usage %q", got)
+	}
+}
+
+func TestLlamaCppBackendOptions(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "llama_key")
+	if err := os.WriteFile(keyFile, []byte("k-llama-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadYAML(t, `
+backends:
+  - name: local-dmr
+    type: dmr
+    url: http://host.docker.internal:12434
+    default: true
+  - name: llama-router
+    type: llamacpp
+    url: https://llama.example:8443/
+    api_key_file: `+keyFile+`
+    warm_timeout: 20m
+  - name: llama-gpu
+    type: llamacpp
+    url: http://127.0.0.1:8080
+    manage_lifecycle: true
+    local_resources: true
+    context_window: 32768
+    stream_usage: on
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := cfg.Backend("llama-router")
+	if r.Type != TypeLlamaCpp || !r.HasKey() || r.APIKey.Reveal() != "k-llama-0123456789" || r.Manages() || r.Local() ||
+		r.WarmTimeout.Duration() != 20*time.Minute {
+		t.Fatalf("router %+v", r)
+	}
+	g, _ := cfg.Backend("llama-gpu")
+	if !g.Manages() || !g.Local() || g.ContextWindow != 32768 || g.StreamUsage != "on" || g.HasKey() {
+		t.Fatalf("gpu %+v", g)
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("warnings %v", cfg.Warnings)
+	}
+	_, err = loadYAML(t, `
+backends:
+  - {name: a, type: llamacpp, url: 'http://llama.example:8080', api_key_env: LLAMA_KEY, default: true}
+`, map[string]string{"LLAMA_KEY": "k-llama-0123456789"})
+	if err == nil || !strings.Contains(err.Error(), "plain http") || strings.Contains(err.Error(), "k-llama") {
+		t.Fatalf("key over http: %v", err)
 	}
 }
