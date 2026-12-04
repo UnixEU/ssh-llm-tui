@@ -17,6 +17,7 @@ var errFakeOffline = errors.New("fake backend: offline")
 // request, so a test sees which features the UI tried to use.
 type fakeBackend struct {
 	caps backend.Caps
+	kind string
 
 	mu    sync.Mutex
 	calls []string
@@ -40,7 +41,12 @@ func (f *fakeBackend) called() []string {
 	return append([]string(nil), f.calls...)
 }
 
-func (f *fakeBackend) Kind() string       { return "fake" }
+func (f *fakeBackend) Kind() string {
+	if f.kind != "" {
+		return f.kind
+	}
+	return "fake"
+}
 func (f *fakeBackend) Caps() backend.Caps { return f.caps }
 
 func (f *fakeBackend) ListModels(context.Context) ([]backend.Model, error) {

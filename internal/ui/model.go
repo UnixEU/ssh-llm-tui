@@ -80,13 +80,15 @@ type Options struct {
 	Config config.Config
 	// Backend serves models and chat. Optional features are used only when
 	// its capabilities include them. Nil makes every request fail.
-	Backend  backend.Backend
-	Gate     *gpu.Gate
-	Renderer *lipgloss.Renderer
-	User     string
-	Version  string
-	Session  context.Context
-	Files    *uploads.Store
+	Backend backend.Backend
+	// BackendName is the config name of the backend, used in messages.
+	BackendName string
+	Gate        *gpu.Gate
+	Renderer    *lipgloss.Renderer
+	User        string
+	Version     string
+	Session     context.Context
+	Files       *uploads.Store
 	// Downloads receives exported changes. Nil disables export.
 	Downloads *downloads.Store
 	// Edits holds the per-user edited versions. Nil disables edit mode.
@@ -115,6 +117,7 @@ type Options struct {
 type Model struct {
 	cfg       config.Config
 	backend   backend.Backend
+	backName  string
 	gate      *gpu.Gate
 	theme     theme
 	user      string
@@ -295,6 +298,7 @@ func New(opts Options) *Model {
 	return &Model{
 		cfg:       opts.Config,
 		backend:   opts.Backend,
+		backName:  opts.BackendName,
 		gate:      opts.Gate,
 		theme:     th,
 		user:      opts.User,

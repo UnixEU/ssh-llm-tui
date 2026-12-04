@@ -21,7 +21,7 @@ func TestClientOffersEveryCapability(t *testing.T) {
 	if c.Kind() != "dmr" {
 		t.Fatalf("kind %q", c.Kind())
 	}
-	if got := c.Caps().String(); got != "chat,list,load,unload,configure,read-ctx,running,pull" {
+	if got := c.Caps().String(); got != "chat,list,load,unload,configure,read-ctx,running,pull,local" {
 		t.Fatalf("caps %s", got)
 	}
 	var be backend.Backend = c

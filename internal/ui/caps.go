@@ -28,10 +28,43 @@ func (m *Model) sameModel(a, b string) bool {
 // (context and target pickers, memory check, runtime configuration). The
 // config must ask for it and the backend must be able to apply it.
 func (m *Model) configures() bool {
-	if !m.cfg.ConfiguresDMR() {
+	if !m.cfg.ConfiguresBackend() {
 		return false
 	}
 	return m.backend == nil || backend.Has(m.backend, backend.CapConfigure)
+}
+
+// localResources reports whether the backend runs on this host, so the host
+// GPU and memory figures describe it. Without a backend the host is assumed.
+func (m *Model) localResources() bool {
+	return m.backend == nil || backend.Has(m.backend, backend.CapLocalResources)
+}
+
+// fitOn reports whether the memory check runs before a load.
+func (m *Model) fitOn() bool {
+	return m.cfg.FitOn() && m.localResources()
+}
+
+// backendLabel names the server in screen text.
+func (m *Model) backendLabel() string {
+	switch {
+	case m.backend != nil && m.backend.Kind() == "dmr":
+		return "Docker Model Runner"
+	case m.backName != "":
+		return m.backName
+	default:
+		return "the model server"
+	}
+}
+
+// backendURL is the address shown when the model list fails.
+func (m *Model) backendURL() string {
+	if m.backName != "" {
+		if b, ok := m.cfg.Backend(m.backName); ok {
+			return b.URL
+		}
+	}
+	return m.cfg.DefaultBackendConfig().URL
 }
 
 // canUnload reports whether the backend can free loaded models.

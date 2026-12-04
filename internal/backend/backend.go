@@ -85,6 +85,10 @@ const (
 	CapRunning
 	// CapPull downloads models (Puller).
 	CapPull
+	// CapLocalResources means the backend runs on the host of this
+	// process, so the host's GPU and memory figures describe it and the
+	// memory check before a load applies.
+	CapLocalResources
 )
 
 var capNames = []struct {
@@ -99,6 +103,7 @@ var capNames = []struct {
 	{CapReadCtx, "read-ctx"},
 	{CapRunning, "running"},
 	{CapPull, "pull"},
+	{CapLocalResources, "local"},
 }
 
 // Has reports whether every feature in want is in c.

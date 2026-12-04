@@ -12,6 +12,7 @@ import (
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
 	"github.com/UnixEU/ssh-llm-tui/internal/hub"
 	"github.com/UnixEU/ssh-llm-tui/internal/pull"
+	"github.com/UnixEU/ssh-llm-tui/internal/sysmem"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -36,7 +37,7 @@ func runCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
 func TestDMRCapsAreEverything(t *testing.T) {
 	want := []backend.Caps{
 		backend.CapChat, backend.CapListModels, backend.CapLoad, backend.CapUnload,
-		backend.CapConfigure, backend.CapReadCtx, backend.CapRunning, backend.CapPull,
+		backend.CapConfigure, backend.CapReadCtx, backend.CapRunning, backend.CapPull, backend.CapLocalResources,
 	}
 	for _, c := range want {
 		if !dmr.Caps.Has(c) {
@@ -236,10 +237,59 @@ func TestNoBackendReportsIt(t *testing.T) {
 	if msg := runCmd(t, cmd).(warmMsg); msg.err != errNoBackend {
 		t.Fatalf("warm err %v", msg.err)
 	}
-	if m.configures() != m.cfg.ConfiguresDMR() {
+	if m.configures() != m.cfg.ConfiguresBackend() {
 		t.Fatal("nil backend changed the setup flow")
 	}
 	if got := m.displayName(" model-a "); got != "model-a" {
 		t.Fatalf("display %q", got)
+	}
+}
+
+func TestRemoteBackendSkipsHostFigures(t *testing.T) {
+	remote := dmr.Caps &^ backend.CapLocalResources
+	m, _ := capsModel(t, dmr.Caps)
+	if !m.localResources() || !m.fitOn() {
+		t.Fatal("a local backend must keep the memory check")
+	}
+	m, fb := capsModel(t, remote)
+	if m.localResources() || m.fitOn() {
+		t.Fatal("a remote backend must skip the memory check")
+	}
+	// The context and target pickers still apply: they configure the server.
+	if !m.configures() {
+		t.Fatal("setup flow lost on a remote backend")
+	}
+	rows := m.statusData()
+	if len(rows) != 1 || rows[0].cells[colMem].text != "remote backend" {
+		t.Fatalf("status rows %+v", rows)
+	}
+	// A probe does not read this host's GPU or RAM.
+	called := false
+	m.readRAM = func() (sysmem.Info, error) { called = true; return sysmem.Info{}, nil }
+	_, cmd := m.startProbe("model-a", false)
+	msg := runCmd(t, cmd).(probeMsg)
+	if called || msg.ramErr == nil || msg.snap.OK {
+		t.Fatalf("host figures read for a remote backend: ram called=%v err=%v snap=%+v", called, msg.ramErr, msg.snap)
+	}
+	_ = fb
+}
+
+func TestBackendLabelAndURL(t *testing.T) {
+	m, _ := capsModel(t, 0)
+	m.backName = "lab"
+	if got := m.backendLabel(); got != "lab" {
+		t.Fatalf("label %q", got)
+	}
+	m.backName = ""
+	if got := m.backendLabel(); got != "the model server" {
+		t.Fatalf("label %q", got)
+	}
+	m.backend = newFakeBackend(dmr.Caps)
+	m.backend.(*fakeBackend).kind = "dmr"
+	if got := m.backendLabel(); got != "Docker Model Runner" {
+		t.Fatalf("label %q", got)
+	}
+	if got := m.backendURL(); got != m.cfg.DefaultBackendConfig().URL || got == "" {
+		t.Fatalf("url %q", got)
 	}
 }

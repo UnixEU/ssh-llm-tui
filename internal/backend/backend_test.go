@@ -35,8 +35,8 @@ func TestCapsHasAndString(t *testing.T) {
 	if got := Caps(0).String(); got != "none" {
 		t.Fatalf("zero String %q", got)
 	}
-	all := CapChat | CapListModels | CapLoad | CapUnload | CapConfigure | CapReadCtx | CapRunning | CapPull
-	if got := all.String(); got != "chat,list,load,unload,configure,read-ctx,running,pull" {
+	all := CapChat | CapListModels | CapLoad | CapUnload | CapConfigure | CapReadCtx | CapRunning | CapPull | CapLocalResources
+	if got := all.String(); got != "chat,list,load,unload,configure,read-ctx,running,pull,local" {
 		t.Fatalf("all String %q", got)
 	}
 }
@@ -85,3 +85,68 @@ func TestDisplayNameHelper(t *testing.T) {
 		t.Fatalf("backend %q", got)
 	}
 }
+
+func TestNarrowRemovesCapsAndKeepsOptionalInterfaces(t *testing.T) {
+	full := loaderUnloader{loader{chatOnly{caps: CapChat | CapLoad | CapUnload | CapLocalResources}}}
+	if got := Narrow(full, 0); got != Backend(full) {
+		t.Fatal("Narrow with nothing to drop must return the backend itself")
+	}
+	if got := Narrow(full, CapPull); got != Backend(full) {
+		t.Fatal("dropping a feature the backend lacks must return the backend itself")
+	}
+	n := Narrow(full, CapUnload|CapLocalResources)
+	if n.Caps().Has(CapUnload) || n.Caps().Has(CapLocalResources) || !n.Caps().Has(CapLoad) {
+		t.Fatalf("caps %v", n.Caps())
+	}
+	if n.Kind() != "chat-only" || n.DisplayName("a") != "name:a" {
+		t.Fatal("core methods must pass through")
+	}
+	if _, ok := UnloaderOf(n); ok {
+		t.Fatal("unload reachable after Narrow")
+	}
+	l, ok := LoaderOf(n)
+	if !ok {
+		t.Fatal("load lost after Narrow")
+	}
+	if err := l.Warm(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if Unwrap(n) != Backend(full) || Unwrap(full) != Backend(full) {
+		t.Fatal("Unwrap")
+	}
+	// Narrowing twice only ever removes.
+	if nn := Narrow(n, CapLoad); nn.Caps().Has(CapLoad) || Unwrap(nn) != Backend(full) {
+		t.Fatalf("double narrow: %v", nn.Caps())
+	}
+}
+
+func TestNarrowedCallsWithoutImplementationFail(t *testing.T) {
+	n := Narrow(chatOnly{caps: CapChat | CapLoad}, CapLoad).(*narrowed)
+	ctx := context.Background()
+	if err := n.Warm(ctx, "m"); err != ErrNotOffered {
+		t.Fatalf("Warm %v", err)
+	}
+	if _, err := n.UnloadAll(ctx); err != ErrNotOffered {
+		t.Fatalf("UnloadAll %v", err)
+	}
+	if err := n.Configure(ctx, ConfigureRequest{}); err != ErrNotOffered {
+		t.Fatalf("Configure %v", err)
+	}
+	if n.ConfigureCommand(ConfigureRequest{}) != "" {
+		t.Fatal("ConfigureCommand")
+	}
+	if _, err := n.Configs(ctx, "m"); err != ErrNotOffered {
+		t.Fatalf("Configs %v", err)
+	}
+	if _, err := n.Running(ctx); err != ErrNotOffered {
+		t.Fatalf("Running %v", err)
+	}
+	if err := n.Pull(ctx, "m", nil); err != ErrNotOffered {
+		t.Fatalf("Pull %v", err)
+	}
+}
+
+// loaderUnloader adds Unloader to loader.
+type loaderUnloader struct{ loader }
+
+func (loaderUnloader) UnloadAll(context.Context) (int, error) { return 1, nil }
