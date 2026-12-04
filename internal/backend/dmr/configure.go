@@ -60,12 +60,12 @@ func (c *Client) Configure(ctx context.Context, req backend.ConfigureRequest) er
 	if err != nil {
 		return err
 	}
-	hreq, err := c.newRequest(ctx, http.MethodPost, pathConfigure, bytes.NewReader(body))
+	hreq, err := c.hx.NewRequest(ctx, http.MethodPost, pathConfigure, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(hreq)
+	resp, err := c.hx.Do(hreq)
 	if err != nil {
 		return fmt.Errorf("configure %s: %w", req.Model, err)
 	}
@@ -147,20 +147,11 @@ func (c *Client) Running(ctx context.Context) ([]backend.Runner, error) {
 func (c *Client) getJSON(ctx context.Context, op, path string) ([]byte, error) {
 	ctx, cancel := c.withTimeout(ctx, c.requestTimeout)
 	defer cancel()
-	u, err := url.Parse(c.baseURL)
+	req, err := c.hx.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-	ref, err := url.Parse(path)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.ResolveReference(ref).String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.http.Do(req)
+	resp, err := c.hx.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}

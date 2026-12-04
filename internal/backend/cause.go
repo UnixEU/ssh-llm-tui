@@ -2,9 +2,12 @@ package backend
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -26,6 +29,22 @@ const (
 	CauseTimeout
 	CauseContext
 	CauseBusy
+	// CauseAuth is an API key the server rejected (HTTP 401 or 403).
+	CauseAuth
+	// CauseModelNotFound is a model the server does not know (HTTP 404).
+	CauseModelNotFound
+	// CauseEndpointNotFound is a route the server does not have (HTTP 404
+	// on the model list or a body that does not name a model), which
+	// usually means the backend URL is wrong.
+	CauseEndpointNotFound
+	// CauseRateLimit is HTTP 429.
+	CauseRateLimit
+	// CauseConnection is a server that could not be reached.
+	CauseConnection
+	// CauseTLS is a certificate or TLS handshake failure.
+	CauseTLS
+	// CauseRedirect is a redirect that was refused.
+	CauseRedirect
 )
 
 // Report is a classified error, with the lines worth showing first.
@@ -81,12 +100,132 @@ func Diagnose(err error) Report {
 	if errors.Is(err, ErrRunnerBusy) {
 		return Report{Cause: CauseBusy, Summary: "another session is using this model"}
 	}
+	if r, ok := diagnoseTransport(err); ok {
+		return r
+	}
 	r := DiagnoseText(err.Error())
 	if r.Cause == CauseOther && isTimeout(err) {
 		r.Cause = CauseTimeout
 		r.Summary = "the runner timed out or was not ready"
 	}
+	if r.Cause == CauseOther {
+		if r2, ok := diagnoseWeak(err); ok {
+			return r2
+		}
+	}
 	return r
+}
+
+// diagnoseTransport classifies errors that are certain from their type or
+// status: a rejected key, a rate limit, a refused redirect, a TLS failure.
+func diagnoseTransport(err error) (Report, bool) {
+	var redirect *RedirectError
+	if errors.As(err, &redirect) {
+		return Report{Cause: CauseRedirect, Summary: "the server redirected the request"}, true
+	}
+	if tlsFailure(err) {
+		return Report{Cause: CauseTLS, Summary: tlsSummary(err)}, true
+	}
+	var he *HTTPError
+	if !errors.As(err, &he) {
+		return Report{}, false
+	}
+	switch he.Status {
+	case http.StatusUnauthorized:
+		return Report{Cause: CauseAuth, Summary: "the server rejected the API key (HTTP 401)", KeyLines: bodyLines(he.Body)}, true
+	case http.StatusForbidden:
+		return Report{Cause: CauseAuth, Summary: "the server refused access (HTTP 403)", KeyLines: bodyLines(he.Body)}, true
+	case http.StatusTooManyRequests:
+		sum := "the server is rate limiting requests (HTTP 429)"
+		if he.RetryAfter != "" {
+			sum += ", retry after " + he.RetryAfter
+		}
+		return Report{Cause: CauseRateLimit, Summary: sum, KeyLines: bodyLines(he.Body)}, true
+	}
+	return Report{}, false
+}
+
+// diagnoseWeak classifies what the text heuristics could not: a 404 and an
+// unreachable server.
+func diagnoseWeak(err error) (Report, bool) {
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		if strings.HasPrefix(he.Op, "list") || !strings.Contains(strings.ToLower(he.Body), "model") {
+			return Report{Cause: CauseEndpointNotFound, Summary: "the server has no such address (HTTP 404)", KeyLines: bodyLines(he.Body)}, true
+		}
+		return Report{Cause: CauseModelNotFound, Summary: "the server does not know this model (HTTP 404)", KeyLines: bodyLines(he.Body)}, true
+	}
+	if unreachable(err) {
+		return Report{Cause: CauseConnection, Summary: "the server could not be reached"}, true
+	}
+	return Report{}, false
+}
+
+func bodyLines(body string) []string {
+	msg := strings.TrimSpace(jsonErrorMessage(body))
+	if msg == "" {
+		msg = strings.TrimSpace(body)
+	}
+	if msg == "" {
+		return nil
+	}
+	if len(msg) > 300 {
+		msg = msg[:300] + "…"
+	}
+	return []string{msg}
+}
+
+func tlsFailure(err error) bool {
+	var (
+		unknown  x509.UnknownAuthorityError
+		hostname x509.HostnameError
+		invalid  x509.CertificateInvalidError
+		verify   *tls.CertificateVerificationError
+		record   tls.RecordHeaderError
+	)
+	return errors.As(err, &unknown) || errors.As(err, &hostname) || errors.As(err, &invalid) ||
+		errors.As(err, &verify) || errors.As(err, &record) || answeredPlainHTTP(err)
+}
+
+// answeredPlainHTTP is net/http's error for an https URL whose server
+// speaks plain http. It has no type to match.
+func answeredPlainHTTP(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "server gave HTTP response to HTTPS client")
+}
+
+func tlsSummary(err error) string {
+	var record tls.RecordHeaderError
+	if errors.As(err, &record) || answeredPlainHTTP(err) {
+		return "the server did not answer TLS; the URL may need http:// instead of https://"
+	}
+	var unknown x509.UnknownAuthorityError
+	if errors.As(err, &unknown) {
+		return "the server's certificate is signed by an unknown authority"
+	}
+	var hostname x509.HostnameError
+	if errors.As(err, &hostname) {
+		return "the server's certificate does not match its host name"
+	}
+	return "the server's TLS certificate could not be verified"
+}
+
+// unreachable reports a failure to open a connection: no route, refused,
+// reset, or a name that does not resolve.
+func unreachable(err error) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && (op.Op == "dial" || op.Op == "read" || op.Op == "write") {
+		return true
+	}
+	for _, e := range []error{syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EHOSTUNREACH, syscall.ENETUNREACH} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }
 
 // DiagnoseText classifies a raw error or log body.

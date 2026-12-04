@@ -127,6 +127,20 @@ func hintFor(r backend.Report) string {
 		return "ctrl+x to compress or reset, or ctrl+o for a larger context."
 	case backend.CauseBusy:
 		return ""
+	case backend.CauseAuth:
+		return "Check this backend's API key (api_key_env or api_key_file) and that the key may use this model."
+	case backend.CauseModelNotFound:
+		return "Press r on the model list to refresh it, then pick the model again."
+	case backend.CauseEndpointNotFound:
+		return "Check the backend's url. For an OpenAI-style server it is the API base, usually ending in /v1."
+	case backend.CauseRateLimit:
+		return "Wait a moment and try again."
+	case backend.CauseConnection:
+		return "Check that the server is running and that the backend's url is right."
+	case backend.CauseTLS:
+		return "Add the server's certificate authority with tls.ca_file, or fix the host name in the url. tls.insecure_skip_verify turns the check off and is not advised."
+	case backend.CauseRedirect:
+		return "Set the backend's url to the address the server redirects to."
 	default:
 		return "See the full error for details. If it looks like memory pressure, try a smaller context, another target, or a smaller model."
 	}

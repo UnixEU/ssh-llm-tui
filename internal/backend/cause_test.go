@@ -2,8 +2,12 @@ package backend
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -277,5 +281,45 @@ func TestWarmErrorKeepsArchitectureLine(t *testing.T) {
 	}
 	if !strings.Contains(err.Body, "\n") {
 		t.Fatal("Body lost newlines")
+	}
+}
+
+func TestDiagnoseTransportClasses(t *testing.T) {
+	refused := &url.Error{Op: "Get", URL: "http://a.example", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+	dns := &url.Error{Op: "Get", URL: "http://a.example", Err: &net.DNSError{Err: "no such host", Name: "a.example"}}
+	tlsErr := &url.Error{Op: "Get", URL: "https://a.example", Err: x509.UnknownAuthorityError{}}
+	host := &url.Error{Op: "Get", URL: "https://a.example", Err: x509.HostnameError{Host: "a.example", Certificate: &x509.Certificate{}}}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		cause Cause
+		want  string
+	}{
+		{"401", &HTTPError{Op: "chat", Status: 401, Body: `{"error":{"message":"bad key"}}`}, CauseAuth, "rejected the API key"},
+		{"403", &HTTPError{Op: "chat", Status: 403}, CauseAuth, "refused access"},
+		{"429", &HTTPError{Op: "chat", Status: 429, RetryAfter: "30"}, CauseRateLimit, "retry after 30"},
+		{"404 model", &HTTPError{Op: "chat", Status: 404, Body: "The model `x` does not exist"}, CauseModelNotFound, "does not know this model"},
+		{"404 list", &HTTPError{Op: "list models", Status: 404, Body: "model list"}, CauseEndpointNotFound, "no such address"},
+		{"refused", fmt.Errorf("list models: %w", refused), CauseConnection, "could not be reached"},
+		{"dns", dns, CauseConnection, "could not be reached"},
+		{"tls authority", tlsErr, CauseTLS, "unknown authority"},
+		{"tls name", host, CauseTLS, "does not match"},
+		{"redirect", &url.Error{Op: "Get", URL: "http://a.example", Err: &RedirectError{Host: "b.example"}}, CauseRedirect, "redirected"},
+		{"wrapped 401", fmt.Errorf("chat: %w", &HTTPError{Status: 401}), CauseAuth, "rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Diagnose(tc.err)
+			if r.Cause != tc.cause || !strings.Contains(r.Summary, tc.want) {
+				t.Fatalf("cause %v summary %q", r.Cause, r.Summary)
+			}
+		})
+	}
+	// llama.cpp log text is still recognised on an HTTP 500, and a
+	// timeout stays a timeout.
+	if r := Diagnose(&HTTPError{Op: "warm", Status: 500, Body: "unknown model architecture: 'x'"}); r.Cause != CauseUnsupportedArch {
+		t.Fatalf("cause %v", r.Cause)
+	}
+	if r := Diagnose(context.DeadlineExceeded); r.Cause != CauseTimeout {
+		t.Fatalf("cause %v", r.Cause)
 	}
 }

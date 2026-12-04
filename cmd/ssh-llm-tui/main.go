@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/diskspace"
 	"github.com/UnixEU/ssh-llm-tui/internal/downloads"
@@ -231,7 +232,11 @@ func probeBackend(logger *log.Logger, e *registry.Entry) {
 		logger.Printf("warning: %s: %v", label, err)
 		return
 	}
-	logger.Printf("%s reachable (%d model(s) pulled)", label, len(models))
+	noun := "available"
+	if backend.Has(e.Backend, backend.CapPull) {
+		noun = "pulled"
+	}
+	logger.Printf("%s reachable (%d model(s) %s)", label, len(models), noun)
 }
 
 // checkSpace warns when a per-user limit is larger than the filesystem

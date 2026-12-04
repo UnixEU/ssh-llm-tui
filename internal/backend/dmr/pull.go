@@ -36,13 +36,13 @@ type pullLine struct {
 // cancelled. Warnings are passed to fn as a message.
 func (c *Client) Pull(ctx context.Context, ref string, fn func(backend.PullProgress)) error {
 	body, _ := json.Marshal(map[string]string{"from": ref})
-	req, err := c.newRequest(ctx, http.MethodPost, pathCreate, bytes.NewReader(body))
+	req, err := c.hx.NewRequest(ctx, http.MethodPost, pathCreate, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := c.hx.Do(req)
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
 	}

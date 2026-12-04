@@ -17,6 +17,8 @@ import (
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/openai"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpu"
@@ -82,7 +84,7 @@ type Registry struct {
 
 // New builds every backend in cfg. ctx bounds the pull queues.
 func New(ctx context.Context, cfg config.Config, opts Options) (*Registry, error) {
-	factories := map[string]Factory{config.TypeDMR: newDMR}
+	factories := map[string]Factory{config.TypeDMR: newDMR, config.TypeOpenAI: newOpenAI}
 	for k, f := range opts.Factories {
 		factories[k] = f
 	}
@@ -181,9 +183,40 @@ func (r *Registry) Len() int { return len(r.entries) }
 
 func newDMR(b config.Backend, cfg config.Config) (backend.Backend, error) {
 	return dmr.New(dmr.Options{
-		BaseURL:        b.URL,
-		RequestTimeout: b.RequestTimeout.Duration(),
-		WarmTimeout:    b.WarmTimeout.Duration(),
-		NoUsage:        !cfg.UsageOn(),
+		BaseURL:            b.URL,
+		RequestTimeout:     b.RequestTimeout.Duration(),
+		WarmTimeout:        b.WarmTimeout.Duration(),
+		StreamUsage:        usageMode(b, cfg),
+		CAFile:             b.TLS.CAFile,
+		InsecureSkipVerify: b.TLS.InsecureSkipVerify,
 	})
+}
+
+func newOpenAI(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	return openai.New(openai.Options{
+		BaseURL:            b.URL,
+		APIKey:             b.APIKey,
+		AllowInsecureKey:   b.AllowInsecureKey,
+		RequestTimeout:     b.RequestTimeout.Duration(),
+		StreamUsage:        usageMode(b, cfg),
+		ContextWindow:      b.ContextWindow,
+		CAFile:             b.TLS.CAFile,
+		InsecureSkipVerify: b.TLS.InsecureSkipVerify,
+	})
+}
+
+// usageMode is the backend's stream_usage, or, when it has none, off when
+// chat.context_usage is off and auto otherwise.
+func usageMode(b config.Backend, cfg config.Config) httpx.UsageMode {
+	if b.StreamUsage == "" {
+		if !cfg.UsageOn() {
+			return httpx.UsageOff
+		}
+		return httpx.UsageAuto
+	}
+	m, err := httpx.ParseUsageMode(b.StreamUsage)
+	if err != nil {
+		return httpx.UsageAuto
+	}
+	return m
 }

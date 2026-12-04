@@ -1,7 +1,14 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,8 +190,16 @@ func TestBackendValidationErrors(t *testing.T) {
 		{"duplicate", "backends:\n  - {name: a, type: dmr, url: 'http://a.example:1'}\n  - {name: A, type: dmr, url: 'http://b.example:1', default: true}\n", "used twice"},
 		{"unknown type", entry("{name: a, type: ollama, url: 'http://a.example:1'}"), `type "ollama" must be one of`},
 		{"no type", entry("{name: a, url: 'http://a.example:1'}"), "must be one of"},
-		{"llamacpp", entry("{name: a, type: llamacpp, url: 'http://a.example:1'}"), `type "llamacpp" is not supported yet (available: dmr)`},
-		{"openai", entry("{name: a, type: openai, url: 'http://a.example:1/v1'}"), `type "openai" is not supported yet`},
+		{"llamacpp", entry("{name: a, type: llamacpp, url: 'http://a.example:1'}"), `type "llamacpp" is not supported yet (available: dmr, openai)`},
+		{"stream usage", entry("{name: a, type: openai, url: 'https://a.example/v1', stream_usage: sometimes}"), "stream_usage"},
+		{"negative window", entry("{name: a, type: openai, url: 'https://a.example/v1', context_window: -1}"), "context_window must be between"},
+		{"huge window", entry("{name: a, type: openai, url: 'https://a.example/v1', context_window: 999999999}"), "context_window must be between"},
+		{"window on dmr", entry("{name: a, type: dmr, url: 'http://a.example:1', context_window: 4096}"), "context_window applies to type openai"},
+		{"openai local", entry("{name: a, type: openai, url: 'https://a.example/v1', local_resources: true}"), "local_resources does not apply"},
+		{"openai lifecycle", entry("{name: a, type: openai, url: 'https://a.example/v1', manage_lifecycle: true}"), "manage_lifecycle does not apply"},
+		{"tls on http", entry("{name: a, type: openai, url: 'http://a.example/v1', tls: {insecure_skip_verify: true}}"), "tls settings need an https url"},
+		{"missing ca", entry("{name: a, type: openai, url: 'https://a.example/v1', tls: {ca_file: /nonexistent/ca.pem}}"), "ca_file"},
+		{"key over http", entry("{name: a, type: openai, url: 'http://a.example/v1', api_key_env: K}"), "over plain http to a.example"},
 		{"auto", entry("{name: a, type: auto, url: 'http://a.example:1'}"), `type "auto" is not supported yet`},
 		{"no url", entry("{name: a, type: dmr}"), "url: is empty"},
 		{"ftp url", entry("{name: a, type: dmr, url: 'ftp://a.example'}"), "http:// or https://"},
@@ -237,19 +252,6 @@ func TestMistypedFieldDoesNotEchoItsValue(t *testing.T) {
 	}
 }
 
-// withTypes loads a config that may use types beyond what this release
-// builds, to exercise the key handling those types need.
-func withTypes(t *testing.T, body string, env map[string]string, types ...string) (Config, error) {
-	t.Helper()
-	old := supportedTypes
-	supportedTypes = map[string]bool{}
-	for _, ty := range types {
-		supportedTypes[ty] = true
-	}
-	defer func() { supportedTypes = old }()
-	return loadYAML(t, body, env)
-}
-
 func TestKeysFromEnvAndFile(t *testing.T) {
 	const envKey, fileKey = "env-key-0123456789", "file-key-9876543210"
 	dir := t.TempDir()
@@ -263,7 +265,7 @@ backends:
   - {name: b, type: openai, url: 'https://b.example/v1', api_key_file: ` + keyFile + `}
   - {name: c, type: openai, url: 'https://c.example/v1'}
 `
-	cfg, err := withTypes(t, body, map[string]string{"A_KEY": "  " + envKey + " "}, TypeOpenAI)
+	cfg, err := loadYAML(t, body, map[string]string{"A_KEY": "  " + envKey + " "})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +318,7 @@ func TestKeyErrorsNameTheSourceNotTheValue(t *testing.T) {
 		{"file empty", entry("api_key_file", empty), nil, "is empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := withTypes(t, tc.yaml, tc.env, TypeOpenAI)
+			_, err := loadYAML(t, tc.yaml, tc.env)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error %v, want %q", err, tc.want)
 			}
@@ -337,7 +339,7 @@ func TestExampleBackendsBlockLoads(t *testing.T) {
 		switch {
 		case strings.HasPrefix(line, "# backends:"):
 			in = true
-		case in && strings.HasPrefix(line, "#   "):
+		case in && (strings.HasPrefix(line, "#   ") || line == "#"):
 		case in:
 			in = false
 		}
@@ -348,7 +350,7 @@ func TestExampleBackendsBlockLoads(t *testing.T) {
 	if len(out) < 5 {
 		t.Fatalf("example block not found: %q", out)
 	}
-	cfg, err := loadYAML(t, strings.Join(out, "\n")+"\n", nil)
+	cfg, err := loadYAML(t, strings.Join(out, "\n")+"\n", map[string]string{"BACKEND_API_KEY": "placeholder-key-0123"})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(out, "\n"))
 	}
@@ -356,9 +358,110 @@ func TestExampleBackendsBlockLoads(t *testing.T) {
 	if b.Name != "local-dmr" || !b.Local() || !b.Manages() {
 		t.Fatalf("backend %+v", b)
 	}
+	h, ok := cfg.Backend("hosted")
+	if !ok || h.Type != TypeOpenAI || h.ContextWindow != 131072 || !h.HasKey() || h.StreamUsage != "auto" {
+		t.Fatalf("hosted %+v", h)
+	}
 }
 
 // formatAll prints v with every common verb, as a log call might.
 func formatAll(v any) string {
 	return fmt.Sprintf("%v|%+v|%#v|%s", v, v, v, v)
+}
+
+// writeCA writes a throwaway self-signed certificate as a PEM file.
+func writeCA(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestOpenAIBackendOptions(t *testing.T) {
+	ca := writeCA(t)
+	cfg, err := loadYAML(t, `
+backends:
+  - name: hosted
+    type: openai
+    url: https://api.example.com/v1/
+    api_key_env: HOSTED_KEY
+    stream_usage: OFF
+    context_window: 131072
+    request_timeout: 30s
+    tls: {ca_file: `+ca+`}
+    default: true
+  - name: bench
+    type: openai
+    url: http://127.0.0.1:8080/v1
+    api_key_env: HOSTED_KEY
+  - name: lan
+    type: openai
+    url: http://lan.example:8080/v1
+    api_key_env: HOSTED_KEY
+    allow_insecure_key: true
+  - name: lab
+    type: openai
+    url: https://lab.example/v1
+    tls: {insecure_skip_verify: true}
+`, map[string]string{"HOSTED_KEY": "k-0123456789"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := cfg.DefaultBackendConfig()
+	if h.URL != "https://api.example.com/v1" || h.StreamUsage != "off" || h.ContextWindow != 131072 || h.TLS.CAFile != ca || !h.HasKey() {
+		t.Fatalf("hosted %+v", h)
+	}
+	if h.RequestTimeout.Duration() != 30*time.Second || h.Manages() || h.Local() {
+		t.Fatalf("hosted flags %+v", h)
+	}
+	if b, _ := cfg.Backend("bench"); !b.HasKey() {
+		t.Fatal("loopback http key refused")
+	}
+	if len(cfg.Warnings) != 2 {
+		t.Fatalf("warnings %v", cfg.Warnings)
+	}
+	joined := strings.Join(cfg.Warnings, "\n")
+	if !strings.Contains(joined, `"lan"`) || !strings.Contains(joined, `"lab"`) || strings.Contains(joined, "k-0123456789") {
+		t.Fatalf("warnings %v", cfg.Warnings)
+	}
+}
+
+func TestCAFileMustHoldACertificate(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(bad, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadYAML(t, "backends:\n  - {name: a, type: openai, url: 'https://a.example/v1', tls: {ca_file: "+bad+"}}\n", nil)
+	if err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestStreamUsageDefaultsFollowChatSetting(t *testing.T) {
+	cfg, err := loadYAML(t, "backends:\n  - {name: a, type: openai, url: 'https://a.example/v1'}\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.DefaultBackendConfig().StreamUsage; got != "" {
+		t.Fatalf("stream_usage %q", got)
+	}
 }
