@@ -1,0 +1,155 @@
+# ssh-llm-tui talking to a remote OpenAI-compatible API. The API key is
+# read from a Docker secret and never written in the YAML config.
+#
+# Copy a placeholder secret, then put the real key in it (one line):
+#   cp backend_api_key.example backend_api_key
+# Do not commit backend_api_key. Config: config.openai.example.yaml.
+#
+#   docker compose -f docker-compose.openai.yml build
+#   docker compose -f docker-compose.openai.yml up -d
+#
+# Do not start this together with the other compose files: they share the
+# container name, network and volumes.
+# This file does not set DMR_* variables (see the Backends overview in the
+# README: those override the default backend when it is a dmr one).
+#
+# Fixed names, so the container, network and volumes do not depend on the
+# checkout directory name.
+name: ssh-llm-tui
+
+services:
+  ssh-llm-tui:
+    build: .
+    image: ssh-llm-tui:1.5.0
+    container_name: ssh-llm-tui
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+      # Per-user uploads, up to UPLOAD_MAX_TOTAL_BYTES (256 MiB) per user.
+      # tmpfs lives in host RAM and only uses what is stored. Set
+      # UPLOADS_TMPFS_SIZE in .env (see .env.example) for several users or
+      # larger trees. uid matches the image user.
+      - /uploads:size=${UPLOADS_TMPFS_SIZE:-256m},uid=65532,gid=65532,mode=0755
+      # Per-user downloads (edited files, changes.patch, tar.gz archives),
+      # up to DOWNLOAD_MAX_TOTAL_BYTES (256 MiB) per user. Wiped with the
+      # user's last TUI session, like uploads. DOWNLOADS_TMPFS_SIZE in .env.
+      - /downloads:size=${DOWNLOADS_TMPFS_SIZE:-256m},uid=65532,gid=65532,mode=0755
+    ports:
+      - "2222:2222"
+    # The host, if you add a backend that runs there. Not used by the
+    # default config in this file.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # No GPU reservation: the model server is remote. The status block
+    # shows "remote backend".
+    secrets:
+      - backend_api_key
+    environment:
+      GPU_STATS: "off"
+      GPU_POLL_INTERVAL: 2s
+      # Host CPU usage and RAM above the GPU rows.
+      SYS_STATS: "on"
+      # Lines of the top-right status block; more GPUs show as "+N more GPUs".
+      STATUS_ROWS: "4"
+      GPU_TEMP_WARN: "40"
+      GPU_TEMP_HOT: "60"
+      GPU_TEMP_CRIT: "70"
+      GPU_POWER_WARN: "25"
+      GPU_POWER_HOT: "100"
+      GPU_POWER_CRIT: "200"
+      GPU_MEM_WARN: "40"
+      GPU_MEM_HOT: "60"
+      GPU_MEM_CRIT: "90"
+      MARKDOWN: "on"
+      # Context gauge in the chat title and the ctrl+x panel.
+      CONTEXT_USAGE: "on"
+      CONTEXT_WARN_PCT: "80"
+      COMPRESS_KEEP_TURNS: "2"
+      UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-10M}
+      UPLOAD_MAX_FILES: "1000"
+      UPLOAD_MAX_TOTAL_BYTES: ${UPLOAD_MAX_TOTAL_BYTES:-256M}
+      UPLOAD_IGNORE: .git,node_modules,.venv,__pycache__,.DS_Store
+      UPLOAD_AUTO_INCLUDE: "20"
+      CONTEXT_TOKEN_BUDGET: "8192"
+      # Model-proposed file changes, reviewed with ctrl+e (see README).
+      # Raise CONTEXT_TOKEN_BUDGET and the model context for larger edits.
+      EDIT_MODE: "on"
+      EDIT_PROTOCOL: blocks
+      EDIT_MAX_FILES: "20"
+      EDIT_ALLOW_NEW: "true"
+      EDIT_ALLOW_DELETE: "false"
+      DOWNLOAD_DIR: /downloads
+      DOWNLOAD_MAX_TOTAL_BYTES: ${DOWNLOAD_MAX_TOTAL_BYTES:-256M}
+      DOWNLOAD_ARCHIVE: tar.gz
+      # Name and port clients use to reach this server. Only used to print
+      # exact scp/sftp download commands in the TUI.
+      # PUBLIC_HOST: llm.example.lan
+      # PUBLIC_PORT: "2222"
+      IMAGE_MAX_PX: "1536"
+      IMAGE_MAX_BYTES: "2M"
+      # VISION_MODELS: "ai/*vl*"
+      # NON_VISION_MODELS: "ai/gpt-oss*"
+      # Banner is copied into the image at build time from banner.txt.
+      # Edit that file and rebuild to customise the art.
+      WELCOME_BANNER_FILE: /usr/share/ssh-llm-tui/banner.txt
+      # Do not set DMR_* here; the default backend is type openai.
+      # Memory check, context size and GPU/CPU placement (see README).
+      FIT_CHECK: "off"
+      FIT_MARGIN_MIB: "1024"
+      FIT_MARGIN_PCT: "5"
+      CONTEXT_CHOICES: 8k,16k,32k,64k,128k
+      DEFAULT_CONTEXT: auto
+      CONTEXT_SELECT: "off"
+      TARGET_SELECT: "off"
+      ALLOW_CPU: "on"
+      # KV_CACHE_TYPE: q8_0
+      # CPU_THREADS: "16"
+      MODEL_PULL: "off"
+      FIT_USAGE_PATH: /data/fit/usage.json
+      AUTH_MODE: open
+      # Switch to key auth by setting AUTH_MODE=keys and mounting a file:
+      # AUTH_MODE: keys
+      # AUTHORIZED_KEYS_PATH: /keys/authorized_keys
+      CONFIG_PATH: /config/config.yaml
+      HOST_KEY_PATH: /data/hostkeys/ssh_host_ed25519_key
+      SSH_HOST: 0.0.0.0
+      SSH_PORT: "2222"
+      # These override the same fields in the YAML file.
+      WELCOME_TITLE: ssh-llm-tui
+      # Leave WELCOME_MESSAGE unset when banner.txt is in use. The welcome
+      # screen is the banner alone while that file fits the terminal.
+      # WELCOME_MESSAGE: |
+      #   Welcome. This session chats with a remote OpenAI-compatible API.
+      # MODELS_EMPTY: |
+      #   No models yet. Pull one on the host, then press r.
+    volumes:
+      - ./config.openai.example.yaml:/config/config.yaml:ro
+      # Optional: use a custom banner without rebuilding the image.
+      # - ./banner.txt:/usr/share/ssh-llm-tui/banner.txt:ro
+      - hostkeys:/data/hostkeys
+      # Measured GPU usage per model (fallback for the memory check).
+      - fitdata:/data/fit
+      # - ./authorized_keys:/keys/authorized_keys:ro
+    networks:
+      - ssh-llm-tui-net
+    restart: unless-stopped
+
+networks:
+  ssh-llm-tui-net:
+    name: ssh-llm-tui-net
+
+volumes:
+  hostkeys:
+    name: ssh-llm-tui-hostkeys
+  fitdata:
+    name: ssh-llm-tui-fitdata
+secrets:
+  backend_api_key:
+    # Placeholder path. Copy backend_api_key.example to backend_api_key
+    # and put the real key there. The file is gitignored.
+    file: ./backend_api_key

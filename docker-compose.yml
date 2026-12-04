@@ -12,7 +12,7 @@ name: ssh-llm-tui
 services:
   ssh-llm-tui:
     build: .
-    image: ssh-llm-tui:1.4.5
+    image: ssh-llm-tui:1.5.0
     container_name: ssh-llm-tui
     init: true
     read_only: true

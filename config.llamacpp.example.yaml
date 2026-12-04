@@ -1,0 +1,46 @@
+# Example config for docker-compose.llamacpp.yml and
+# docker-compose.llamacpp.amd.yml. Mounted at /config/config.yaml.
+# Placeholders only. See "Backends" in the README.
+
+server:
+  host: 0.0.0.0
+  port: 2222
+  host_key_path: /data/hostkeys/ssh_host_ed25519_key
+  auth_mode: open
+  authorized_keys_path: ""
+
+# The llama-server service is on the compose network, so this URL is the
+# service name and the port it listens on. No key is set; if you start the
+# server with --api-key, name the variable or secret file below.
+backends:
+  - name: llama-router
+    type: llamacpp
+    url: http://llama-server:8080
+    default: true
+    manage_lifecycle: true   # unload models this app loaded when the last session ends
+    local_resources: true    # this host's GPU panel applies
+    # api_key_env: LLAMA_API_KEY
+    # api_key_file: /run/secrets/llama_api_key
+    context_window: 32768
+    warm_timeout: 10m
+
+  # Optional: a second, remote OpenAI-compatible API. Users pick it with b.
+  # - name: hosted
+  #   type: openai
+  #   url: https://api.example.com/v1
+  #   api_key_file: /run/secrets/backend_api_key
+  #   context_window: 131072
+
+welcome:
+  title: ssh-llm-tui
+  banner_file: ""
+  message: |
+    Welcome. This session chats with local models served by llama.cpp.
+
+    Press b to see the backends, or any other key for the model list.
+  hint: Press any key to continue
+
+backend_policy:
+  custom_urls: "off"
+  allow_hosts: []
+  probe_timeout: 5s

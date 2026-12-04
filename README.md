@@ -1,10 +1,10 @@
 # ssh-llm-tui
 
-SSH terminal chat for local models served by [Docker Model Runner](https://docs.docker.com/ai/model-runner/) (DMR). Connect with `ssh -p 2222 user@host` and you get this app instead of a shell.
+SSH terminal chat for local or remote models. Connect with `ssh -p 2222 user@host` and you get this app instead of a shell. It talks to [Docker Model Runner](https://docs.docker.com/ai/model-runner/) (DMR), [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, or any OpenAI-compatible HTTP API.
 
-Version 1.4.5. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
+Version 1.5.0. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
 
-The container talks to DMR only over HTTP. It does not mount the Docker socket and it does not call the `docker` CLI, so it cannot start containers. Models are pulled through DMR's HTTP API from the Docker Hub screen (`p` on the model list), which can be turned off.
+The container talks to model servers only over HTTP. It does not mount the Docker socket and it does not call the `docker` CLI, so it cannot start containers. On a DMR backend, models can be pulled through DMR's HTTP API from the Docker Hub screen (`p` on the model list), which can be turned off.
 
 ## Screenshots
 
@@ -112,6 +112,80 @@ docker compose -f docker-compose.amd.yml up -d
 ```
 
 The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` only. On AMD the GPU row shows `n/a` and chat still works. The memory check then uses earlier measured usage, or asks before loading a model of unknown size. Host CPU and RAM in the status block still appear.
+
+## Backends
+
+A backend is one model server this app can talk to. A new SSH session starts on the default backend. Press `b` on the welcome screen or the model list to pick another for this session only.
+
+### Types
+
+| Type | Server | What the UI offers |
+| --- | --- | --- |
+| `dmr` | Docker Model Runner | Chat, model list, load and unload, context and placement, memory check, Hub pulls |
+| `llamacpp` | llama.cpp's `llama-server`, in router or single-model mode (found on connect) | Chat and the model list; a router also loads and unloads. No pull, no context or placement picker, no memory check before a load. `local_resources: true` shows this host's GPU panel |
+| `openai` | Any OpenAI-style `/models` and `/chat/completions` API | Chat and the model list only |
+| `auto` | Unknown until the first use | Probes the URL and becomes one of the three above. `manage_lifecycle` defaults to off, and pulls are not offered. Set the type explicitly when you know it |
+
+The admin writes the list under `backends` in the YAML file. Users cannot add to that list. They can add a keyless URL for their own session only when `backend_policy` allows it. Field-by-field settings, TLS and keys are under [Backend settings](#backend-settings) below.
+
+### Picker keys
+
+| Key | Where | Action |
+| --- | --- | --- |
+| `b` | welcome, model list | open the backend screen |
+| enter | backend screen | use the selected backend for this session (the chat on the old one ends) |
+| `r` | backend screen | check every backend again (health is cached for 30 seconds) |
+| `a` | backend screen | add a custom URL, only when `backend_policy.custom_urls` is `allowlist` or `any`. No key field; the URL is probed before it can be used |
+| `e` / `d` | backend screen | edit or remove a custom URL. Admin backends cannot be changed |
+| esc | backend screen | go back |
+
+Switching is per SSH session. The old backend unloads only when this was its last session and `manage_lifecycle` allows it. Before the first message to a custom host, the chat asks once, naming the host.
+
+### Policy and security
+
+`backend_policy.custom_urls` is `off` by default. `allowlist` accepts only the hosts, `host:port` entries, addresses or CIDR ranges in `allow_hosts`. `any` accepts public hosts; loopback and private ranges still need a listing. `any` is refused at startup while `AUTH_MODE=open`. Link-local and cloud metadata addresses (including `169.254.169.254`) are never reachable. The resolved address is checked when each connection is made, so a name that later resolves elsewhere is still refused. Custom URLs never carry a key, ignore proxy environment variables, and never follow a redirect to another host. Chat text goes only to the backend the session is bound to, and only after confirmation for a custom host. The server log records backend names, model ids and the host of an added custom URL, not message bodies.
+
+Env overrides: `ALLOW_CUSTOM_URLS` and `CUSTOM_URL_ALLOW_HOSTS`. See [Backend screen and custom URLs](#backend-screen-and-custom-urls) for the full rules.
+
+### Migration from `dmr.base_url`
+
+Existing setups need no change. With no `backends` key, a backend named `default` is built from `dmr.base_url`, `DMR_BASE_URL` and the `DMR_*` timeouts, with `manage_lifecycle` and `local_resources` both on, as in earlier releases.
+
+To list servers explicitly, add a `backends` list and mark one `default: true` (or set `DEFAULT_BACKEND`). Then `dmr.*` in the file is ignored. `DMR_BASE_URL`, `DMR_REQUEST_TIMEOUT` and `DMR_WARM_TIMEOUT` still override the default backend, but only when that backend is type `dmr`. The startup log says so.
+
+The shipped `docker-compose.yml` and `docker-compose.amd.yml` set those `DMR_*` variables. Leave them when the default backend is DMR; they override the URL and timeouts in the mounted YAML. Remove them (or do not add them) when the default is `llamacpp`, `openai` or `auto`, or they will either override a default dmr entry or be ignored with a warning.
+
+### Compose examples
+
+The default `docker-compose.yml` (NVIDIA) and `docker-compose.amd.yml` (AMD) start only ssh-llm-tui and talk to Docker Model Runner on the host.
+
+For a standalone `llama-server` in router mode next to the TUI, use the official ggml-org images:
+
+```bash
+# NVIDIA (CUDA 12). CUDA 13: edit the image tag to server-cuda13.
+docker compose -f docker-compose.llamacpp.yml build
+docker compose -f docker-compose.llamacpp.yml up -d
+
+# AMD (ROCm). Same VIDEO_GID and RENDER_GID as docker-compose.amd.yml.
+# If the card is not on ROCm's list, change the image to
+# ghcr.io/ggml-org/llama.cpp:server-vulkan.
+docker compose -f docker-compose.llamacpp.amd.yml build
+docker compose -f docker-compose.llamacpp.amd.yml up -d
+```
+
+`config.llamacpp.example.yaml` is mounted as the config. It points at `http://llama-server:8080` on the compose network. Put GGUF files in the `llama-models` volume, or bind a host folder over `/models` in the compose file (see the comments there). The server is started with `LLAMA_ARG_MODELS_DIR=/models` and no model path, which is router mode. The API is not published on the host unless you uncomment the `ports` entry. Do not start these together with `docker-compose.yml` or `docker-compose.amd.yml`: they share the container name, network and volumes.
+
+For a remote OpenAI-compatible API, with the key in a Docker secret rather than the YAML file:
+
+```bash
+cp backend_api_key.example backend_api_key
+# put the real key in backend_api_key, one line, then:
+docker compose -f docker-compose.openai.yml build
+docker compose -f docker-compose.openai.yml up -d
+```
+
+`config.openai.example.yaml` sets `api_key_file: /run/secrets/backend_api_key`. The compose file mounts `./backend_api_key` as that secret. `backend_api_key` is gitignored; do not commit a real key. The URL `https://api.example.com/v1` is a placeholder.
+
 
 ## Keys
 
@@ -277,7 +351,9 @@ extra_hosts:
 
 `model-runner.docker.internal` without a port is the Docker Desktop name. On Docker Engine the port is 12434, so use `http://model-runner.docker.internal:12434` if you prefer that hostname. Do not point the container at `127.0.0.1:12434`.
 
-### Backends
+### Backend settings
+
+See [Backends](#backends) for the overview, picker keys, policy, migration from `dmr.base_url` and the compose examples. This section is the field reference.
 
 By default the `dmr` block above defines one backend, named `default`, and nothing else is needed. To describe the model servers explicitly, list them under `backends` in the YAML file. Only the admin writes this list. Users pick from it with `b`; they can add a server of their own only when `backend_policy` allows it, and only for their session (see Backend screen and custom URLs).
 
@@ -311,7 +387,7 @@ Rules:
 
 - With no `backends` key, the `default` backend is built from `dmr.base_url`, `DMR_BASE_URL` and the `DMR_*` timeouts, and behaves as in earlier releases (`manage_lifecycle` and `local_resources` are both on).
 - With `backends` set, `dmr.*` is legacy and ignored. `DMR_BASE_URL`, `DMR_REQUEST_TIMEOUT` and `DMR_WARM_TIMEOUT` then override the default backend only, and only when it is a `dmr` backend. The startup log says so.
-  The shipped compose files set `DMR_BASE_URL` and both timeouts, so remove those lines when you list backends, or they override your default backend's URL.
+  The shipped `docker-compose.yml` and `docker-compose.amd.yml` set those `DMR_*` variables, so they override the default dmr backend's URL and timeouts in the mounted YAML. Remove those lines when the default backend is not `dmr` (the llama.cpp and OpenAI compose examples already omit them).
 - An `openai` backend offers chat and the model list. The server loads and configures its own models, so there is no load, unload, pull, context or placement setting, `local_resources` and `manage_lifecycle: true` are refused for it, the Hub search and `ctrl+o` are hidden, `ctrl+n` goes back to the list, and the GPU panel is replaced by `remote backend`. The context gauge shows the percentage only when `context_window` is set.
 - A `llamacpp` backend talks to llama.cpp's own server, `llama-server`, and finds out on the first model list which mode it runs in, from `GET /props` (a router answers with `role: router`):
   - Router mode (`--models-dir`, `--models-preset` or the model cache, no `-m`): the list comes from `GET /models` with each model's state (`loaded`, `loading`, `sleeping`, `failed to load`); downloads in progress are left out. Selecting a model loads it with `POST /models/load` and waits until the router reports it `loaded` (up to `warm_timeout`). With `manage_lifecycle: true`, `ctrl+n` and the last session leaving unload with `POST /models/unload`, but only models this app loaded and that are not serving a request (`/slots`); models loaded by anyone else are left alone.
@@ -674,7 +750,7 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 go test ./...
 go vet ./...
 go test -race ./...
-docker build -t ssh-llm-tui:1.4.5 .
+docker build -t ssh-llm-tui:1.5.0 .
 ```
 
 Go 1.24 or newer. The module downloads a newer toolchain if the system Go is older.
