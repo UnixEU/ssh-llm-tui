@@ -50,6 +50,8 @@ func (m *Model) View() string {
 		body = m.viewHub(bodyH)
 	case screenErrDetail:
 		body = m.viewErrDetail()
+	case screenBackends:
+		body = m.viewBackends()
 	default:
 		body = "ssh-llm-tui"
 	}
@@ -134,6 +136,9 @@ func (m *Model) viewModels() string {
 	if strings.TrimSpace(hintText) != "" {
 		hint = m.theme.muted.Width(max(1, m.width)).Render(hintText)
 	}
+	if line := m.backendLine(); line != "" {
+		return joinLines(header, m.clipWidth(line), hint, main)
+	}
 	return joinLines(header, hint, main)
 }
 
@@ -157,6 +162,9 @@ func (m *Model) viewLoading() string {
 
 func (m *Model) viewChat(bodyH int) string {
 	right := m.displayName(m.modelID)
+	if bt := m.backendTitle(); bt != "" && right != "" {
+		right = bt + " · " + right
+	}
 	if right != "" {
 		right += " · " + m.ctxGauge()
 		if m.ctxSize > 0 {
@@ -258,6 +266,9 @@ func (m *Model) viewChat(bodyH int) string {
 }
 
 func (m *Model) statusText() string {
+	if m.hostAsk {
+		return m.clipWidth(m.theme.status.Render("Send to " + m.customHost() + "? y send · n cancel"))
+	}
 	if m.errText != "" {
 		line := m.errText
 		if i := strings.IndexByte(line, '\n'); i >= 0 {
@@ -321,20 +332,32 @@ func (m *Model) helpLabels(short bool) []string {
 	switch m.screen {
 	case screenWelcome:
 		if short {
-			if m.hasErrDetail() {
-				return []string{"e", "any key", "ctrl+q"}
+			keys := []string{"any key", "ctrl+q"}
+			if m.pickerOn() {
+				keys = []string{"any key", "b", "ctrl+q"}
 			}
-			return []string{"any key", "ctrl+q"}
+			if m.hasErrDetail() {
+				return append([]string{"e"}, keys...)
+			}
+			return keys
+		}
+		keys := []string{"any key continue", "ctrl+q exit"}
+		if m.pickerOn() {
+			keys = []string{"any key continue", "b backends", "ctrl+q exit"}
 		}
 		if m.hasErrDetail() {
-			return []string{"e full error", "any key continue", "ctrl+q exit"}
+			return append([]string{"e full error"}, keys...)
 		}
-		return []string{"any key continue", "ctrl+q exit"}
+		return keys
 	case screenModels:
 		keys, shortKeys := []string{"enter select", "r refresh"}, []string{"enter", "r"}
 		if m.hubReady() {
 			keys = append(keys, "p pull from Docker Hub")
 			shortKeys = append(shortKeys, "p")
+		}
+		if m.pickerOn() {
+			keys = append(keys, "b backends")
+			shortKeys = append(shortKeys, "b")
 		}
 		if m.hasErrDetail() {
 			keys = append(keys, "e full error")
@@ -363,6 +386,8 @@ func (m *Model) helpLabels(short bool) []string {
 		return m.hubHelp(short)
 	case screenErrDetail:
 		return m.errHelp(short)
+	case screenBackends:
+		return m.backendsHelp(short)
 	default:
 		if short {
 			out := []string{"enter", "ctrl+t", "ctrl+r", "ctrl+n", "ctrl+o", "ctrl+x", "ctrl+f"}
@@ -729,6 +754,9 @@ func (m *Model) layoutBody(bodyH int) {
 	}
 	compact := m.compact()
 	listH := bodyH - 2
+	if m.pickerOn() && m.entry != nil {
+		listH-- // the "Backend:" line above the list
+	}
 	if listH < 1 {
 		listH = 1
 	}

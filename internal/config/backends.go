@@ -12,7 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Backend types. Only the ones in supportedTypes can be built today.
+// Backend types. auto probes the server and becomes one of the others.
 const (
 	TypeDMR      = "dmr"
 	TypeLlamaCpp = "llamacpp"
@@ -25,7 +25,7 @@ const (
 var knownTypes = []string{TypeDMR, TypeLlamaCpp, TypeOpenAI, TypeAuto}
 
 // supportedTypes are the types this release can build.
-var supportedTypes = map[string]bool{TypeDMR: true, TypeLlamaCpp: true, TypeOpenAI: true}
+var supportedTypes = map[string]bool{TypeDMR: true, TypeLlamaCpp: true, TypeOpenAI: true, TypeAuto: true}
 
 // LegacyBackendName is the name of the backend built from dmr.base_url and
 // the DMR_* variables when the file has no backends list.
@@ -36,7 +36,8 @@ const LegacyBackendName = "default"
 type Backend struct {
 	// Name is unique and is what DEFAULT_BACKEND refers to.
 	Name string `yaml:"name"`
-	// Type is dmr, llamacpp, openai or auto. auto is not supported yet.
+	// Type is dmr, llamacpp, openai or auto. auto probes the server on
+	// first use and picks one of the others.
 	Type string `yaml:"type"`
 	// URL is the server's address. dmr takes an origin; llamacpp takes the
 	// address llama-server answers on (a trailing /v1 is dropped, a
@@ -439,8 +440,8 @@ func (c *Config) checkBackendOptions(b *Backend, where string) error {
 	if b.ContextWindow < 0 || b.ContextWindow > maxContextWindow {
 		return fmt.Errorf("%s: context_window must be between 0 and %d", where, maxContextWindow)
 	}
-	if b.ContextWindow > 0 && b.Type != TypeOpenAI && b.Type != TypeLlamaCpp {
-		return fmt.Errorf("%s: context_window applies to types openai and llamacpp; type %s reports its own", where, b.Type)
+	if b.ContextWindow > 0 && b.Type != TypeOpenAI && b.Type != TypeLlamaCpp && b.Type != TypeAuto {
+		return fmt.Errorf("%s: context_window applies to types openai, llamacpp and auto; type %s reports its own", where, b.Type)
 	}
 	if b.Type == TypeOpenAI {
 		if b.LocalResources != nil && *b.LocalResources {

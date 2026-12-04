@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -118,37 +119,32 @@ func run() error {
 	if cfg.PullOn() && cfg.ModelsDir() == "" {
 		logger.Printf("MODEL_STORE_PATH is not set; model pulls cannot check free space on the model disk")
 	}
-	// A session starts on the default backend. Choosing another one comes
-	// with the backend picker.
+	// A session starts on the default backend; b switches it. The binding
+	// opens before the TUI handler runs and closes after it returns, so
+	// each backend counts its own sessions.
 	home := reg.Default()
+	bindings := newBindings(reg)
 	srv, err := sshserver.NewWith(cfg.Server, func(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
 		model := ui.New(ui.Options{
-			Config:      cfg,
-			Backend:     home.Backend,
-			BackendName: home.Name,
-			Gate:        home.Gate,
-			Files:       files,
-			Downloads:   dl,
-			Edits:       workspaces,
-			GPU:         gpus,
-			Sys:         sys,
-			Unloader:    home.Tracker,
-			Budget:      cfg.Uploads.TokenBudget,
-			Resolver:    home.Resolver,
-			Learned:     home.Learned,
-			ReadRAM:     sysmem.Read,
-			Hub:         home.Hub,
-			Pulls:       home.Pulls,
-			Renderer:    bubbletea.MakeRenderer(sess),
-			User:        sess.User(),
-			Version:     version,
-			Session:     sess.Context(),
+			Config:    cfg,
+			Sessions:  bindings.get(sess),
+			Files:     files,
+			Downloads: dl,
+			Edits:     workspaces,
+			GPU:       gpus,
+			Sys:       sys,
+			Budget:    cfg.Uploads.TokenBudget,
+			ReadRAM:   sysmem.Read,
+			Renderer:  bubbletea.MakeRenderer(sess),
+			User:      sess.User(),
+			Version:   version,
+			Session:   sess.Context(),
 		})
 		return model, []tea.ProgramOption{
 			tea.WithAltScreen(),
 			tea.WithoutSignalHandler(),
 		}
-	}, home.Tracker, sshserver.Stores{Uploads: files, Downloads: dl, Extra: []sshserver.UserSessions{workspaces}})
+	}, nil, sshserver.Stores{Uploads: files, Downloads: dl, Extra: []sshserver.UserSessions{workspaces}, Sessions: bindings})
 	if err != nil {
 		return err
 	}
@@ -156,6 +152,9 @@ func run() error {
 	logger.Printf("version %s listening on %s auth=%s backend=%s", version, cfg.Server.Addr(), cfg.Server.AuthMode, home.Name)
 	if cfg.Server.AuthMode == "open" {
 		logger.Printf("warning: AUTH_MODE=open accepts every connection. Use it on a trusted LAN only.")
+	}
+	if cfg.BackendPolicy.CustomOn() {
+		logger.Printf("custom backend URLs: %s (%d allow_hosts entries)", cfg.BackendPolicy.Mode, len(cfg.BackendPolicy.Rules))
 	}
 	if cfg.Server.AuthMode == "open" && cfg.Server.AuthorizedKeysPath != "" {
 		logger.Printf("warning: authorized keys file %s is not enforced while AUTH_MODE=open", cfg.Server.AuthorizedKeysPath)
@@ -223,6 +222,7 @@ func probeBackend(logger *log.Logger, e *registry.Entry) {
 		label = "DMR at " + e.URL
 	}
 	models, err := e.Backend.ListModels(ctx)
+	e.Observe(err, len(models))
 	if err != nil {
 		var netErr net.Error
 		if errors.As(err, &netErr) {
@@ -236,8 +236,8 @@ func probeBackend(logger *log.Logger, e *registry.Entry) {
 	if backend.Has(e.Backend, backend.CapPull) {
 		noun = "pulled"
 	}
-	if d, ok := backend.Unwrap(e.Backend).(interface{ Describe() string }); ok {
-		label += " [" + d.Describe() + "]"
+	if d := registry.Describe(e.Backend); d != "" && d != e.Kind {
+		label += " [" + d + "]"
 	}
 	logger.Printf("%s reachable (%d model(s) %s)", label, len(models), noun)
 }
@@ -256,4 +256,44 @@ func checkSpace(logger *log.Logger, checks []diskspace.Check) {
 				c.Name, config.FormatBytes(c.Limit), c.Dir, config.FormatBytes(info.TotalBytes))
 		}
 	}
+}
+
+// bindings holds each TUI session's backend binding from open to close.
+type bindings struct {
+	reg *registry.Registry
+	mu  sync.Mutex
+	m   map[ssh.Session]*registry.Session
+}
+
+func newBindings(reg *registry.Registry) *bindings {
+	return &bindings{reg: reg, m: map[ssh.Session]*registry.Session{}}
+}
+
+func (b *bindings) Open(sess ssh.Session) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.m[sess] = b.reg.NewSession()
+}
+
+func (b *bindings) Close(sess ssh.Session) {
+	b.mu.Lock()
+	s := b.m[sess]
+	delete(b.m, sess)
+	b.mu.Unlock()
+	if s != nil {
+		s.Close()
+	}
+}
+
+// get returns the session's binding. Open always runs first; the fallback
+// only guards against a handler called without it.
+func (b *bindings) get(sess ssh.Session) *registry.Session {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s, ok := b.m[sess]; ok {
+		return s
+	}
+	s := b.reg.NewSession()
+	b.m[sess] = s
+	return s
 }

@@ -34,6 +34,16 @@ type Stores struct {
 	Downloads *downloads.Store
 	// Extra is other per-user state cleared with the last TUI session.
 	Extra []UserSessions
+	// Sessions is told when each TUI session opens and closes, before the
+	// handler runs and after it returns. May be nil.
+	Sessions SessionHooks
+}
+
+// SessionHooks holds per-session state, such as the backend a session is
+// bound to. Open runs before the bubbletea handler for that session.
+type SessionHooks interface {
+	Open(sess ssh.Session)
+	Close(sess ssh.Session)
 }
 
 // New builds an SSH server. The handler is invoked once per session and must
@@ -62,8 +72,8 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 	// scp clients do not request a PTY. The TUI session counter stays inside
 	// activeterm so an upload does not count as a chat session.
 	mws := []wish.Middleware{bubbletea.Middleware(handler)}
-	if tracker != nil || len(users) > 0 {
-		mws = append(mws, trackSessions(tracker, users))
+	if tracker != nil || len(users) > 0 || stores.Sessions != nil {
+		mws = append(mws, trackSessions(tracker, users, stores.Sessions))
 	}
 	mws = append(mws, activeterm.Middleware())
 	if files != nil {
@@ -99,11 +109,15 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 	return srv, nil
 }
 
-func trackSessions(t *session.Tracker, users []UserSessions) wish.Middleware {
+func trackSessions(t *session.Tracker, users []UserSessions, hooks SessionHooks) wish.Middleware {
 	return func(next ssh.Handler) ssh.Handler {
 		return func(sess ssh.Session) {
 			if t != nil {
 				t.Enter()
+			}
+			if hooks != nil {
+				hooks.Open(sess)
+				defer hooks.Close(sess)
 			}
 			for _, u := range users {
 				u.SessionEnter(sess.User())

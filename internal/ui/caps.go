@@ -59,6 +59,9 @@ func (m *Model) backendLabel() string {
 
 // backendURL is the address shown when the model list fails.
 func (m *Model) backendURL() string {
+	if m.entry != nil {
+		return m.entry.URL
+	}
 	if m.backName != "" {
 		if b, ok := m.cfg.Backend(m.backName); ok {
 			return b.URL
