@@ -288,7 +288,7 @@ func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
 		return nil, fmt.Errorf("list models: read body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &HTTPError{Op: "list models", Path: pathModels, Status: resp.StatusCode, Body: clip(body)}
+		return nil, &HTTPError{Op: "list models", Path: pathModels, Status: resp.StatusCode, Body: errorBody(body)}
 	}
 
 	var payload openAIList
@@ -343,7 +343,7 @@ func (c *Client) Warm(ctx context.Context, model string) error {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{Op: "warm " + model, Path: pathChat, Status: resp.StatusCode, Body: clip(respBody)}
+		return &HTTPError{Op: "warm " + model, Path: pathChat, Status: resp.StatusCode, Body: errorBody(respBody)}
 	}
 	return nil
 }
@@ -371,7 +371,7 @@ func (c *Client) UnloadAll(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("unload: read body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, &HTTPError{Op: "unload", Path: pathUnload, Status: resp.StatusCode, Body: clip(respBody)}
+		return 0, &HTTPError{Op: "unload", Path: pathUnload, Status: resp.StatusCode, Body: errorBody(respBody)}
 	}
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return 0, nil
@@ -425,7 +425,7 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		send(ctx, out, StreamEvent{Err: &HTTPError{Op: "chat", Path: pathChat, Status: resp.StatusCode, Body: clip(b)}})
+		send(ctx, out, StreamEvent{Err: &HTTPError{Op: "chat", Path: pathChat, Status: resp.StatusCode, Body: errorBody(b)}})
 		return
 	}
 
@@ -569,15 +569,6 @@ func (c *Client) withTimeout(ctx context.Context, d time.Duration) (context.Cont
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, d)
-}
-
-func clip(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) > 400 {
-		s = s[:400] + "…"
-	}
-	return s
 }
 
 type openAIList struct {

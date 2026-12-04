@@ -251,7 +251,8 @@ func (m *Model) viewFit() string {
 		lines = append(lines, fixes...)
 	}
 	if f.errText != "" {
-		lines = append(lines, "", m.theme.err.Render(f.errText))
+		inner := max(1, m.width-8)
+		lines = append(lines, "", m.theme.err.Width(inner).Render(f.errText))
 	}
 	if n := m.loadedNote(); n != "" && !f.sameConfig && !(f.busy && f.errText != "") {
 		lines = append(lines, "", n)
@@ -309,7 +310,11 @@ func (m *Model) fitHelp(short bool) []string {
 	if m.fit != nil && m.fit.result.Verdict == fit.Unknown && !m.fit.sameConfig && !m.cfg.FitStrict() {
 		labels = append(labels, "y load anyway")
 	}
-	labels = append(labels, "esc back", "m models", "ctrl+q exit")
+	labels = append(labels, "esc back", "m models")
+	if m.hasErrDetail() {
+		labels = append(labels, "e full error")
+	}
+	labels = append(labels, "ctrl+q exit")
 	if short {
 		for i, l := range labels {
 			labels[i] = strings.Fields(l)[0]

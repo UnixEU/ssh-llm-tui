@@ -49,6 +49,8 @@ func (m *Model) View() string {
 		body = m.viewFiles(bodyH)
 	case screenHub:
 		body = m.viewHub(bodyH)
+	case screenErrDetail:
+		body = m.viewErrDetail()
 	default:
 		body = "ssh-llm-tui"
 	}
@@ -84,7 +86,10 @@ func (m *Model) viewWelcome() string {
 	hint := m.theme.accent.Render(nonEmpty(m.cfg.Welcome.Hint, "Press any key to continue"))
 	extra := ""
 	if m.errText != "" {
-		extra = m.theme.err.Render(m.errText)
+		extra = m.theme.err.Width(max(1, m.width)).Render(m.errText)
+		if m.hasErrDetail() && !strings.Contains(m.errText, fullErrorHint) {
+			extra += "\n" + m.theme.muted.Render(fullErrorHint)
+		}
 	} else if m.status != "" {
 		extra = m.theme.muted.Render(m.status)
 	}
@@ -98,14 +103,18 @@ func (m *Model) viewModels() string {
 	case m.fetching:
 		main = m.theme.spinner.Render(m.spinner.View()+" ") + m.theme.status.Render(nonEmpty(m.cfg.Models.Loading, "Fetching models…"))
 	case m.errText != "":
-		main = m.boxed(strings.Join([]string{
+		lines := []string{
 			"Could not list models on Docker Model Runner.",
 			"",
 			"URL: " + m.cfg.DMR.BaseURL,
 			m.errText,
 			"",
 			"Press r to retry.",
-		}, "\n"))
+		}
+		if m.hasErrDetail() && !strings.Contains(m.errText, fullErrorHint) {
+			lines = append(lines, fullErrorHint)
+		}
+		main = m.boxed(strings.Join(lines, "\n"))
 	case len(m.models) == 0:
 		empty := m.cfg.Models.Empty
 		if m.hubReady() {
@@ -251,7 +260,11 @@ func (m *Model) viewChat(bodyH int) string {
 
 func (m *Model) statusText() string {
 	if m.errText != "" {
-		return m.clipWidth(m.theme.err.Render(m.errText))
+		line := m.errText
+		if i := strings.IndexByte(line, '\n'); i >= 0 {
+			line = line[:i]
+		}
+		return m.clipWidth(m.theme.err.Render(line))
 	}
 	if m.compressing {
 		return m.clipWidth(m.theme.status.Render(m.spinner.View() + " Compressing the history… ctrl+c cancels"))
@@ -309,20 +322,31 @@ func (m *Model) helpLabels(short bool) []string {
 	switch m.screen {
 	case screenWelcome:
 		if short {
+			if m.hasErrDetail() {
+				return []string{"e", "any key", "ctrl+q"}
+			}
 			return []string{"any key", "ctrl+q"}
+		}
+		if m.hasErrDetail() {
+			return []string{"e full error", "any key continue", "ctrl+q exit"}
 		}
 		return []string{"any key continue", "ctrl+q exit"}
 	case screenModels:
+		keys, shortKeys := []string{"enter select", "r refresh"}, []string{"enter", "r"}
 		if m.hubReady() {
-			if short {
-				return []string{"enter", "r", "p", "ctrl+q"}
-			}
-			return []string{"enter select", "r refresh", "p pull from Docker Hub", "ctrl+q exit"}
+			keys = append(keys, "p pull from Docker Hub")
+			shortKeys = append(shortKeys, "p")
 		}
+		if m.hasErrDetail() {
+			keys = append(keys, "e full error")
+			shortKeys = append(shortKeys, "e")
+		}
+		keys = append(keys, "ctrl+q exit")
+		shortKeys = append(shortKeys, "ctrl+q")
 		if short {
-			return []string{"enter", "r", "ctrl+q"}
+			return shortKeys
 		}
-		return []string{"enter select", "r refresh", "ctrl+q exit"}
+		return keys
 	case screenLoading:
 		if short {
 			return []string{"ctrl+q"}
@@ -338,6 +362,8 @@ func (m *Model) helpLabels(short bool) []string {
 		return m.filesHelp(short)
 	case screenHub:
 		return m.hubHelp(short)
+	case screenErrDetail:
+		return m.errHelp(short)
 	default:
 		if short {
 			out := []string{"enter", "ctrl+t", "ctrl+r", "ctrl+n", "ctrl+o", "ctrl+x", "ctrl+f"}

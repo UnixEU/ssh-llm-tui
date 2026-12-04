@@ -125,6 +125,7 @@ The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` onl
 | enter | memory check | load (only when it fits, or after `y`) |
 | `y` | memory check | load a model whose memory need is unknown |
 | `s` / `p` / `u` / `m` | memory check | use the largest context that fits / run on CPU / unload idle models and check again / back to the model list |
+| `e` | memory check, model list, welcome, Docker Hub, and the full-error view | when a runner or load error is shown, open the complete error (scroll with ↑/↓, esc back). On Docker Hub this also works for a selected failed download |
 | `ctrl+o` | chat | change context size or GPU/CPU for the current model |
 | `r` | model list | refresh |
 | `p` | model list | search Docker Hub and pull a model in the background. See Docker Hub models |
@@ -139,6 +140,8 @@ The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` onl
 | `pgup` / `pgdn`, `ctrl+u` / `ctrl+d` | chat | scroll the transcript by half a page |
 | `ctrl+g` | chat | turn mouse-wheel scrolling off or on. On while the chat screen is open. `alt+m` does the same |
 | `ctrl+q` | every screen | unload if this is the last session, then close SSH |
+
+A failed model load shows the cause and a hint that matches it (for example, an unknown architecture or tokenizer means the Model Runner image is too old). Press `e` to read and copy the complete error. A failed reply in chat also adds that text as a note in the transcript.
 
 Closing the session, or the connection dropping, unloads every DMR runner when this was the last TUI session. SCP and SFTP are not counted. See Shared GPU.
 

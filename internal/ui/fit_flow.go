@@ -92,7 +92,7 @@ type probeMsg struct {
 func (m *Model) startProbe(id string, fromChat bool) (tea.Model, tea.Cmd) {
 	m.loadKind = loadProbe
 	m.screen = screenLoading
-	m.errText = ""
+	m.clearErr()
 	m.status = "Checking memory for " + (dmr.Model{ID: id}).DisplayName() + "…"
 	m.fit = &fitState{model: id, fromChat: fromChat}
 	ctx, gen := m.begin()
@@ -345,6 +345,7 @@ func (m *Model) evaluate() (tea.Model, tea.Cmd) {
 	f := m.fit
 	f.confirm = false
 	f.errText = ""
+	m.clearErr()
 	ctx, t := f.ctx(), f.target()
 	f.sameConfig = f.loaded && f.current != nil && f.current.ContextSize == ctx &&
 		sameFlags(f.current.RuntimeFlags, m.runtimeFlags(t))
@@ -412,7 +413,7 @@ func (m *Model) applyFit() (tea.Model, tea.Cmd) {
 	skipConfigure := f.sameConfig
 	m.loadKind = loadWarm
 	m.screen = screenLoading
-	m.errText = ""
+	m.clearErr()
 	m.status = fmt.Sprintf("Loading %s · ctx %s · %s…", (dmr.Model{ID: f.model}).DisplayName(), ctxLabel(f.ctx()), m.targetName(t))
 	ctx, gen := m.begin()
 	client, gate, gpus, learned := m.client, m.gate, m.gpu, m.learned
@@ -453,12 +454,15 @@ func (m *Model) onApply(msg applyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.err != nil {
+		display, detail := applyError(msg.err, m.fit)
+		m.errDetail = detail
 		if m.fit != nil && m.cfg.FitOn() {
 			m.screen = screenFit
-			m.fit.errText = applyError(msg.err, m.fit)
+			m.fit.errText = display
+			m.errText = ""
 		} else {
 			m.screen = screenModels
-			m.errText = applyError(msg.err, m.fit)
+			m.errText = display
 		}
 		m.status = ""
 		return m, nil
@@ -475,16 +479,20 @@ func (m *Model) onApply(msg applyMsg) (tea.Model, tea.Cmd) {
 	return m.enterChat(msg.model, note)
 }
 
-func applyError(err error, f *fitState) string {
+func applyError(err error, f *fitState) (display, detail string) {
 	if errors.Is(err, dmr.ErrRunnerBusy) {
 		cur := ""
 		if f != nil && f.current != nil && f.current.ContextSize > 0 {
 			cur = " It is running with ctx " + ctxLabel(f.current.ContextSize) + "."
 		}
-		return "Another session is using this model right now, so its settings cannot change." + cur +
+		display = "Another session is using this model right now, so its settings cannot change." + cur +
 			" Wait for that reply to finish, or pick the settings it already uses."
+		if err != nil {
+			detail = err.Error()
+		}
+		return display, detail
 	}
-	return "Loading failed: " + oneLine(err) + " Try a smaller context, another target, or a smaller model."
+	return formatError(err, errLoad)
 }
 
 // budgetFor sizes the file context budget from the model context: three
@@ -602,6 +610,8 @@ func (m *Model) onFitKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "m":
 		return m.leaveSetup()
+	case "e":
+		return m.openErrDetail()
 	}
 	return m, nil
 }
@@ -659,7 +669,9 @@ func (m *Model) onFreed(msg freedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.screen = screenFit
 		if m.fit != nil {
-			m.fit.errText = "Unload failed: " + oneLine(msg.err)
+			display, detail := formatError(msg.err, errUnload)
+			m.fit.errText = display
+			m.errDetail = detail
 		}
 		return m, nil
 	}

@@ -4,6 +4,8 @@
 
 - Add `docker-compose.amd.yml` for hosts with AMD GPUs. It matches `docker-compose.yml` except for the GPU device section (`/dev/kfd` and `/dev/dri`, plus the host `video` and `render` groups). Docker Model Runner still runs on the host; use `docker model install-runner --gpu rocm` (or `--gpu vulkan`). The GPU panel remains NVIDIA-only and shows `n/a` on AMD.
 - `docker-compose.amd.yml` requires numeric `VIDEO_GID` and `RENDER_GID` in `.env`. Docker resolves group names against the image, which has no `video` or `render` entries, so a name fallback failed on `up`.
+- Model load errors, and similar runner errors, are no longer flattened or cut short. The screen shows a short cause, a specific hint, and the key llama.cpp lines. `e` opens a scrollable view of the complete error (↑/↓, esc back). In chat, the same text is also added as a note so it can be copied from the transcript.
+- Hints are chosen by cause: an unknown architecture or tokenizer means the runner's llama.cpp is too old and the Model Runner image should be updated; out of memory still suggests a smaller context, another target, or a smaller model; a missing or corrupt GGUF suggests a re-pull; a missing GPU backend points at the runner image and device passthrough; a timeout suggests trying again or checking the runner logs. The generic memory advice is no longer attached to every failure.
 
 ## 1.4.5
 

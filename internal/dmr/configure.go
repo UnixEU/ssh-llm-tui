@@ -76,9 +76,9 @@ func (c *Client) Configure(ctx context.Context, req ConfigureRequest) error {
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	switch {
 	case resp.StatusCode == http.StatusConflict:
-		return fmt.Errorf("%w: %s", ErrRunnerBusy, clip(respBody))
+		return fmt.Errorf("%w: %s", ErrRunnerBusy, errorBody(respBody))
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return &HTTPError{Op: "configure " + req.Model, Path: pathConfigure, Status: resp.StatusCode, Body: clip(respBody)}
+		return &HTTPError{Op: "configure " + req.Model, Path: pathConfigure, Status: resp.StatusCode, Body: errorBody(respBody)}
 	}
 	return nil
 }
@@ -177,7 +177,7 @@ func (c *Client) getJSON(ctx context.Context, op, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: read body: %w", op, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &HTTPError{Op: op, Path: path, Status: resp.StatusCode, Body: clip(body)}
+		return nil, &HTTPError{Op: op, Path: path, Status: resp.StatusCode, Body: errorBody(body)}
 	}
 	return body, nil
 }

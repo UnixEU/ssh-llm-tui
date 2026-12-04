@@ -186,7 +186,8 @@ func (m *Model) onHubRepos(msg hubReposMsg) (tea.Model, tea.Cmd) {
 	}
 	h.loading = false
 	if msg.err != nil {
-		h.err = oneLine(msg.err)
+		h.err = errorSummary(msg.err)
+		m.errDetail = msg.err.Error()
 		return m, nil
 	}
 	h.err = ""
@@ -204,7 +205,8 @@ func (m *Model) onHubTags(msg hubTagsMsg) (tea.Model, tea.Cmd) {
 		h.tagsFor = ""
 	}
 	if msg.err != nil {
-		h.tagErr[msg.repo] = oneLine(msg.err)
+		h.tagErr[msg.repo] = errorSummary(msg.err)
+		m.errDetail = msg.err.Error()
 		return m, nil
 	}
 	delete(h.tagErr, msg.repo)
@@ -323,6 +325,8 @@ func (m *Model) onHubKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cancelJob()
 		}
 		return m, nil
+	case "e":
+		return m.openHubError()
 	case "r":
 		h.note = ""
 		if h.err != "" && !h.loading {
@@ -581,7 +585,10 @@ func (m *Model) tagLines(width, rows int) []string {
 	tags, have := h.tags[r.Name]
 	switch {
 	case h.tagErr[r.Name] != "":
-		return append(out, m.theme.err.Render(h.tagErr[r.Name]), m.theme.muted.Render("r retries"))
+		for _, l := range wrapErrorLine(h.tagErr[r.Name], width) {
+			out = append(out, m.theme.err.Render(l))
+		}
+		return append(out, m.theme.muted.Render("r retries"))
 	case !have && h.tagsFor == r.Name:
 		return append(out, m.theme.spinner.Render(m.spinner.View()+" ")+m.theme.status.Render("Reading tags…"))
 	case !have:
@@ -718,7 +725,10 @@ func (m *Model) jobLine(j pull.Job, selected bool) string {
 			info = config.FormatBytes(e)
 		}
 	case pull.Failed:
-		info = j.Err
+		info = errorSummary(errors.New(j.Err))
+		if info == "" {
+			info = j.Err
+		}
 	}
 	line := fmt.Sprintf("%s%s %s %s  %-9s %s · %s", cur, name, bar, pct, j.State, info, j.User)
 	style := m.theme.text
@@ -805,7 +815,45 @@ func (m *Model) hubHelp(short bool) []string {
 		return []string{"type to search", "enter/↓ results", "esc clear, then back", "ctrl+q exit"}
 	}
 	if short {
-		return []string{"/", "enter", "tab", "c", "esc", "ctrl+q"}
+		keys := []string{"/", "enter", "tab", "c"}
+		if m.hubHasFullError() {
+			keys = append(keys, "e")
+		}
+		return append(keys, "esc", "ctrl+q")
 	}
-	return []string{"/ search", "j/k move", "enter tags, then pull", "tab repos/tags/downloads", "c cancel your pull", "r retry", "esc back", "ctrl+q exit"}
+	labels := []string{"/ search", "j/k move", "enter tags, then pull", "tab repos/tags/downloads", "c cancel your pull", "r retry"}
+	if m.hubHasFullError() {
+		labels = append(labels, "e full error")
+	}
+	return append(labels, "esc back", "ctrl+q exit")
+}
+
+func (m *Model) openHubError() (tea.Model, tea.Cmd) {
+	h := m.hub
+	if h != nil && h.focus == hubJobs && m.pulls != nil {
+		jobs := m.pulls.Jobs()
+		if h.jobSel >= 0 && h.jobSel < len(jobs) && jobs[h.jobSel].Err != "" {
+			m.errDetail = jobs[h.jobSel].Err
+			return m.openErrDetail()
+		}
+	}
+	if m.hasErrDetail() {
+		return m.openErrDetail()
+	}
+	return m, nil
+}
+
+func (m *Model) hubHasFullError() bool {
+	if m.hasErrDetail() {
+		return true
+	}
+	h := m.hub
+	if h == nil || m.pulls == nil {
+		return false
+	}
+	jobs := m.pulls.Jobs()
+	if h.focus == hubJobs && h.jobSel >= 0 && h.jobSel < len(jobs) && jobs[h.jobSel].Err != "" {
+		return true
+	}
+	return false
 }

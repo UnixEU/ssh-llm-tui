@@ -203,15 +203,14 @@ func (m modelItem) FilterValue() string {
 	return m.model.DisplayName() + " " + m.model.ID + " " + m.model.Summary()
 }
 
+// oneLine flattens err to a single line for tight status notes. It does not
+// cut the text. Load, chat, and pull errors should use formatError instead,
+// which keeps newlines and classifies the cause.
 func oneLine(err error) string {
 	if err == nil {
 		return ""
 	}
-	s := strings.Join(strings.Fields(err.Error()), " ")
-	if len(s) > 280 {
-		s = s[:280] + "…"
-	}
-	return s
+	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
 func plural(n int, singular, plural string) string {

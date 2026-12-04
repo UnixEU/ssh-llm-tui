@@ -54,7 +54,7 @@ func (c *Client) Pull(ctx context.Context, ref string, fn func(PullProgress)) er
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &HTTPError{Op: "pull " + ref, Path: pathCreate, Status: resp.StatusCode, Body: clip(raw)}
+		return &HTTPError{Op: "pull " + ref, Path: pathCreate, Status: resp.StatusCode, Body: errorBody(raw)}
 	}
 	layers := map[string][2]int64{}
 	var p PullProgress
@@ -68,7 +68,7 @@ func (c *Client) Pull(ctx context.Context, ref string, fn func(PullProgress)) er
 		var l pullLine
 		if json.Unmarshal(line, &l) != nil {
 			// DMR writes a plain-text error after the stream has started.
-			return fmt.Errorf("pull %s: %s", ref, clip(line))
+			return fmt.Errorf("pull %s: %s", ref, errorBody(line))
 		}
 		switch l.Type {
 		case "error":
