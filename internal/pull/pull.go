@@ -1,6 +1,7 @@
-// Package pull runs model downloads into Docker Model Runner in the
-// background. One Manager is shared by all sessions, so a pull keeps going
-// when the user who started it disconnects, and everyone sees the queue.
+// Package pull runs model downloads into a backend that can pull (Docker
+// Model Runner) in the background. One Manager is shared by all sessions,
+// so a pull keeps going when the user who started it disconnects, and
+// everyone sees the queue.
 package pull
 
 import (
@@ -9,13 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
-
-// Puller downloads one model. *dmr.Client implements it.
-type Puller interface {
-	Pull(ctx context.Context, ref string, fn func(dmr.PullProgress)) error
-}
 
 // State is where a job is.
 type State int
@@ -113,7 +109,7 @@ type job struct {
 // Manager queues and runs pulls.
 type Manager struct {
 	ctx    context.Context
-	puller Puller
+	puller backend.Puller
 	limit  int
 	keep   time.Duration
 	now    func() time.Time
@@ -127,7 +123,7 @@ type Manager struct {
 
 // New starts a manager. ctx ends all pulls when the process stops.
 // concurrency is how many pulls run at once (DMR itself allows two).
-func New(ctx context.Context, p Puller, concurrency int) *Manager {
+func New(ctx context.Context, p backend.Puller, concurrency int) *Manager {
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -183,7 +179,7 @@ func (m *Manager) dispatch() {
 
 func (m *Manager) run(j *job) {
 	ctx := j.ctx
-	err := m.puller.Pull(ctx, j.Ref, func(p dmr.PullProgress) {
+	err := m.puller.Pull(ctx, j.Ref, func(p backend.PullProgress) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		now := m.now()

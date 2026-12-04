@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpuinfo"
 	"github.com/UnixEU/ssh-llm-tui/internal/sysstat"
 	"github.com/charmbracelet/lipgloss"
@@ -157,7 +156,7 @@ func (m *Model) viewLoading() string {
 }
 
 func (m *Model) viewChat(bodyH int) string {
-	right := (dmr.Model{ID: m.modelID}).DisplayName()
+	right := m.displayName(m.modelID)
 	if right != "" {
 		right += " · " + m.ctxGauge()
 		if m.ctxSize > 0 {
@@ -377,7 +376,7 @@ func (m *Model) helpLabels(short bool) []string {
 			md = "ctrl+r render"
 		}
 		opts := []string{"enter send", "ctrl+t thinking", md, "ctrl+n model"}
-		if m.cfg.ConfiguresDMR() {
+		if m.configures() {
 			opts = append(opts, "ctrl+o options")
 		}
 		opts = append(opts, "ctrl+x context", "ctrl+f files")
@@ -636,7 +635,7 @@ func (m *Model) renderTurn(item turn, width int, you string, live bool) string {
 	case roleUser:
 		return m.theme.youLabel.Render(you) + "\n" + m.theme.user.Width(width).Render(item.content)
 	default:
-		name := (dmr.Model{ID: m.modelID}).DisplayName()
+		name := m.displayName(m.modelID)
 		if name == "" {
 			name = "model"
 		}

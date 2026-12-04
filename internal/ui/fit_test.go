@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpuinfo"
 	tea "github.com/charmbracelet/bubbletea"
@@ -20,15 +21,18 @@ import (
 
 const gib = int64(1) << 30
 
-func fitModel(t *testing.T, env map[string]string, client *dmr.Client) *Model {
+func fitModel(t *testing.T, env map[string]string, client backend.Backend) *Model {
 	t.Helper()
 	cfg, err := config.Load(config.LoadOptions{Getenv: func(k string) string { return env[k] }})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if client == nil {
+		client = newFakeBackend(dmr.Caps)
+	}
 	m := New(Options{
 		Config:   cfg,
-		Client:   client,
+		Backend:  client,
 		Renderer: lipgloss.NewRenderer(io.Discard),
 		User:     "user",
 		Version:  "1.1.0",
@@ -193,7 +197,7 @@ func (f *fakeDMR) handler(t *testing.T) http.Handler {
 	})
 }
 
-func dmrClient(t *testing.T, url string) *dmr.Client {
+func dmrClient(t *testing.T, url string) backend.Backend {
 	c, err := dmr.New(dmr.Options{BaseURL: url, RequestTimeout: 2 * time.Second, WarmTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -325,8 +329,8 @@ func TestOwnIdleRunnerCountsAsFree(t *testing.T) {
 		msg.snap.GPUs = []gpuinfoGPU{{Index: 0, Name: "Test GPU", MemTotalMiB: 8192, MemUsedMiB: 6144, MemFreeMiB: 2048}}
 		msg.ram.TotalBytes, msg.ram.AvailableBytes = 64*gib, 60*gib
 		if loaded {
-			msg.runners = []dmr.Runner{{Model: "ai/example:8b", InUse: busy}}
-			msg.configs = []dmr.ModelConfig{{Model: "docker.io/ai/example:8b", ContextSize: 8192}}
+			msg.runners = []backend.Runner{{Model: "ai/example:8b", InUse: busy}}
+			msg.configs = []backend.ModelConfig{{Model: "docker.io/ai/example:8b", ContextSize: 8192}}
 		}
 		m.fit = &fitState{model: msg.model}
 		m.Update(msg)

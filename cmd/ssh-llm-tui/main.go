@@ -11,9 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/diskspace"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/downloads"
 	"github.com/UnixEU/ssh-llm-tui/internal/edits"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
@@ -64,12 +65,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	probeDMR(logger, client, cfg.DMR.BaseURL)
+	// DMR is the only backend for now. Everything below uses it through
+	// the backend interfaces and its capabilities.
+	var be backend.Backend = client
+	probeDMR(logger, be, cfg.DMR.BaseURL)
 
 	gate := gpu.New()
+	var unloader backend.Unloader
+	if u, ok := backend.UnloaderOf(be); ok {
+		unloader = u
+	}
 	tracker := session.New(session.Options{
 		Gate:    gate,
-		Unload:  client.UnloadAll,
+		Unload:  unloader,
 		Timeout: 15 * time.Second,
 		Log:     logger,
 	})
@@ -102,14 +110,14 @@ func run() error {
 	resolver, learned := setupFit(logger, cfg)
 	var hubClient *hub.Client
 	var pulls *pull.Manager
-	if cfg.PullOn() {
+	if puller, ok := backend.PullerOf(be); ok && cfg.PullOn() {
 		hubClient = hub.New(hub.Options{
 			BaseURL:   cfg.Hub.URL,
 			Namespace: cfg.Hub.Namespace,
 			TTL:       cfg.Hub.CacheTTL.Duration(),
 			AllTags:   cfg.Hub.AllTags == "on",
 		})
-		pulls = pull.New(ctx, client, cfg.Hub.Concurrency)
+		pulls = pull.New(ctx, puller, cfg.Hub.Concurrency)
 		pulls.OnFinish(func(j pull.Job) {
 			if j.Err != "" {
 				logger.Printf("pull %s by %s: %s: %s", j.Ref, j.User, j.State, j.Err)
@@ -124,7 +132,7 @@ func run() error {
 	srv, err := sshserver.NewWith(cfg.Server, func(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
 		model := ui.New(ui.Options{
 			Config:    cfg,
-			Client:    client,
+			Backend:   be,
 			Gate:      gate,
 			Files:     files,
 			Downloads: dl,
@@ -212,7 +220,7 @@ func loadConfig() (config.Config, error) {
 	return cfg, nil
 }
 
-func probeDMR(logger *log.Logger, client *dmr.Client, base string) {
+func probeDMR(logger *log.Logger, client backend.Backend, base string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	models, err := client.ListModels(ctx)

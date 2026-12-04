@@ -1,4 +1,4 @@
-package dmr
+package backend
 
 import (
 	"context"
@@ -23,7 +23,6 @@ llama_model_load: - no data loaded
 llama_init_from_model: failed to load model
 main: exiting due to model loading error
 `
-
 
 // qwen4PreTokBody is a DMR warm failure when llama.cpp does not know the
 // model's pre-tokenizer. The useful line is cut at the front ("ama_model_load"
@@ -84,7 +83,6 @@ func TestDiagnoseDoesNotTreatLoadFailureAsOOM(t *testing.T) {
 		t.Fatalf("cause %v, wanted architecture, not a memory hint", r.Cause)
 	}
 }
-
 
 func TestDiagnoseUnknownPreTokenizer(t *testing.T) {
 	err := &HTTPError{
@@ -238,7 +236,7 @@ func TestDiagnoseOtherKeepsKeyLine(t *testing.T) {
 }
 
 func TestErrorBodyKeepsNewlinesAndTail(t *testing.T) {
-	body := errorBody([]byte(qwen4expWarmBody))
+	body := ErrorBody([]byte(qwen4expWarmBody))
 	if !strings.Contains(body, "\n") {
 		t.Fatal("newlines were flattened")
 	}
@@ -254,8 +252,8 @@ func TestErrorBodyKeepsNewlinesAndTail(t *testing.T) {
 		long.WriteString(fmt.Sprintf("info line %d: loading shard padding\n", i))
 	}
 	long.WriteString("llama_model_load: error loading model: unknown model architecture: 'qwen4exp'\n")
-	clipped := errorBody([]byte(long.String()))
-	if len(clipped) > maxErrorBody+len("…[earlier output omitted]\n")+80 {
+	clipped := ErrorBody([]byte(long.String()))
+	if len(clipped) > MaxErrorBody+len("…[earlier output omitted]\n")+80 {
 		t.Fatalf("body too large: %d", len(clipped))
 	}
 	if !strings.HasPrefix(clipped, "…[earlier output omitted]\n") {
@@ -272,8 +270,8 @@ func TestErrorBodyKeepsNewlinesAndTail(t *testing.T) {
 func TestWarmErrorKeepsArchitectureLine(t *testing.T) {
 	// Integration-style: the body stored on HTTPError must be the full
 	// payload, not a 400-character flatten.
-	body := errorBody([]byte(qwen4expWarmBody))
-	err := &HTTPError{Op: "warm docker.io/ai/qwen4:35b-a3b-q4_K_M", Path: pathChat, Status: 500, Body: body}
+	body := ErrorBody([]byte(qwen4expWarmBody))
+	err := &HTTPError{Op: "warm docker.io/ai/qwen4:35b-a3b-q4_K_M", Path: "/engines/v1/chat/completions", Status: 500, Body: body}
 	if !strings.Contains(err.Error(), "unknown model architecture: 'qwen4exp'") {
 		t.Fatalf("HTTPError truncated:\n%s", err.Error())
 	}

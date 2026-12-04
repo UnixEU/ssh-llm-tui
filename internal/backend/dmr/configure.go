@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 // Runtime configuration and runner state, as used by `docker model configure`
@@ -27,20 +28,16 @@ const (
 	pathPS        = "/engines/ps"
 )
 
-// ErrRunnerBusy means DMR refused a configuration change because the
-// model's runner is serving a request (HTTP 409 "runner already active").
-var ErrRunnerBusy = errors.New("the model is busy in another session")
-
-// ConfigureRequest is the body of POST /engines/_configure. Field names
+// configureBody is the body of POST /engines/_configure. Field names
 // match DMR's scheduling.ConfigureRequest.
-type ConfigureRequest struct {
+type configureBody struct {
 	Model        string   `json:"model"`
 	ContextSize  *int32   `json:"context-size,omitempty"`
 	RuntimeFlags []string `json:"runtime-flags,omitempty"`
 }
 
-// CLI renders the equivalent docker model command, for display.
-func (r ConfigureRequest) CLI() string {
+// ConfigureCommand renders the equivalent docker model command, for display.
+func (c *Client) ConfigureCommand(r backend.ConfigureRequest) string {
 	parts := []string{"docker model configure"}
 	if r.ContextSize != nil {
 		parts = append(parts, fmt.Sprintf("--context-size %d", *r.ContextSize))
@@ -56,10 +53,10 @@ func (r ConfigureRequest) CLI() string {
 // Configure sets a model's runtime configuration. DMR evicts an idle runner
 // of that model so the next load uses the new settings, and starts a
 // background preload. Callers must decide that the model fits first.
-func (c *Client) Configure(ctx context.Context, req ConfigureRequest) error {
+func (c *Client) Configure(ctx context.Context, req backend.ConfigureRequest) error {
 	ctx, cancel := c.withTimeout(ctx, c.requestTimeout)
 	defer cancel()
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(configureBody{Model: req.Model, ContextSize: req.ContextSize, RuntimeFlags: req.RuntimeFlags})
 	if err != nil {
 		return err
 	}
@@ -76,19 +73,11 @@ func (c *Client) Configure(ctx context.Context, req ConfigureRequest) error {
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	switch {
 	case resp.StatusCode == http.StatusConflict:
-		return fmt.Errorf("%w: %s", ErrRunnerBusy, errorBody(respBody))
+		return fmt.Errorf("%w: %s", backend.ErrRunnerBusy, backend.ErrorBody(respBody))
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return &HTTPError{Op: "configure " + req.Model, Path: pathConfigure, Status: resp.StatusCode, Body: errorBody(respBody)}
+		return &backend.HTTPError{Op: "configure " + req.Model, Path: pathConfigure, Status: resp.StatusCode, Body: backend.ErrorBody(respBody)}
 	}
 	return nil
-}
-
-// ModelConfig is one entry from GET /engines/_configure.
-type ModelConfig struct {
-	Backend      string
-	Model        string
-	ContextSize  int
-	RuntimeFlags []string
 }
 
 type configEntry struct {
@@ -101,7 +90,7 @@ type configEntry struct {
 }
 
 // Configs lists runtime configurations, filtered to model when not empty.
-func (c *Client) Configs(ctx context.Context, model string) ([]ModelConfig, error) {
+func (c *Client) Configs(ctx context.Context, model string) ([]backend.ModelConfig, error) {
 	path := pathConfigure
 	if model != "" {
 		path += "?model=" + url.QueryEscape(model)
@@ -114,9 +103,9 @@ func (c *Client) Configs(ctx context.Context, model string) ([]ModelConfig, erro
 	if err := json.Unmarshal(body, &entries); err != nil {
 		return nil, fmt.Errorf("list configs: decode: %w", err)
 	}
-	out := make([]ModelConfig, 0, len(entries))
+	out := make([]backend.ModelConfig, 0, len(entries))
 	for _, e := range entries {
-		mc := ModelConfig{Backend: e.Backend, Model: e.Model, RuntimeFlags: e.Config.RuntimeFlags}
+		mc := backend.ModelConfig{Backend: e.Backend, Model: e.Model, RuntimeFlags: e.Config.RuntimeFlags}
 		if e.Config.ContextSize != nil {
 			mc.ContextSize = int(*e.Config.ContextSize)
 		}
@@ -125,8 +114,8 @@ func (c *Client) Configs(ctx context.Context, model string) ([]ModelConfig, erro
 	return out, nil
 }
 
-// Runner is one entry from GET /engines/ps.
-type Runner struct {
+// runnerEntry is one entry from GET /engines/ps.
+type runnerEntry struct {
 	Backend  string    `json:"backend_name"`
 	Model    string    `json:"model_name"`
 	Mode     string    `json:"mode"`
@@ -136,17 +125,21 @@ type Runner struct {
 }
 
 // Running lists runners DMR has loaded.
-func (c *Client) Running(ctx context.Context) ([]Runner, error) {
+func (c *Client) Running(ctx context.Context) ([]backend.Runner, error) {
 	body, err := c.getJSON(ctx, "list runners", pathPS)
 	if err != nil {
 		return nil, err
 	}
-	var out []Runner
+	var entries []runnerEntry
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, nil
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(body, &entries); err != nil {
 		return nil, fmt.Errorf("list runners: decode: %w", err)
+	}
+	out := make([]backend.Runner, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, backend.Runner(e))
 	}
 	return out, nil
 }
@@ -177,13 +170,7 @@ func (c *Client) getJSON(ctx context.Context, op, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: read body: %w", op, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &HTTPError{Op: op, Path: path, Status: resp.StatusCode, Body: errorBody(body)}
+		return nil, &backend.HTTPError{Op: op, Path: path, Status: resp.StatusCode, Body: backend.ErrorBody(body)}
 	}
 	return body, nil
-}
-
-// SameModel reports whether two DMR model references name the same model,
-// ignoring the default registry prefix.
-func SameModel(a, b string) bool {
-	return strings.EqualFold((Model{ID: a}).DisplayName(), (Model{ID: b}).DisplayName())
 }

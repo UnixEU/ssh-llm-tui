@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpuinfo"
 	"github.com/UnixEU/ssh-llm-tui/internal/sysmem"
@@ -30,7 +30,7 @@ type fitState struct {
 	// runner is serving a request.
 	loaded  bool
 	busy    bool
-	current *dmr.ModelConfig
+	current *backend.ModelConfig
 	// others counts runners of other models.
 	others int
 	// reclaim is GPU memory held by this model's idle runner, counted as
@@ -82,8 +82,8 @@ type probeMsg struct {
 	snap    gpuinfo.Snapshot
 	ram     sysmem.Info
 	ramErr  error
-	runners []dmr.Runner
-	configs []dmr.ModelConfig
+	runners []backend.Runner
+	configs []backend.ModelConfig
 	err     error
 }
 
@@ -93,10 +93,12 @@ func (m *Model) startProbe(id string, fromChat bool) (tea.Model, tea.Cmd) {
 	m.loadKind = loadProbe
 	m.screen = screenLoading
 	m.clearErr()
-	m.status = "Checking memory for " + (dmr.Model{ID: id}).DisplayName() + "…"
+	m.status = "Checking memory for " + m.displayName(id) + "…"
 	m.fit = &fitState{model: id, fromChat: fromChat}
 	ctx, gen := m.begin()
-	client, gpus, resolver, readRAM := m.client, m.gpu, m.resolver, m.readRAM
+	runners, hasRunners := backend.RunnerListerOf(m.backend)
+	configs, hasConfigs := backend.ContextReaderOf(m.backend)
+	gpus, resolver, readRAM := m.gpu, m.resolver, m.readRAM
 	return m, func() tea.Msg {
 		msg := probeMsg{gen: gen, model: id}
 		msg.info, msg.infoErr = resolver.Info(id)
@@ -108,10 +110,12 @@ func (m *Model) startProbe(id string, fromChat bool) (tea.Model, tea.Cmd) {
 		} else {
 			msg.ramErr = errors.New("system memory not available")
 		}
-		if client != nil {
-			// Older DMR builds may lack these routes; the check still runs.
-			msg.runners, _ = client.Running(ctx)
-			msg.configs, _ = client.Configs(ctx, id)
+		// Older DMR builds may lack these routes; the check still runs.
+		if hasRunners {
+			msg.runners, _ = runners.Running(ctx)
+		}
+		if hasConfigs {
+			msg.configs, _ = configs.Configs(ctx, id)
 		}
 		return msg
 	}
@@ -141,7 +145,7 @@ func (m *Model) onProbe(msg probeMsg) (tea.Model, tea.Cmd) {
 		f.cpus = msg.ram.CPUs
 	}
 	for _, r := range msg.runners {
-		if dmr.SameModel(r.Model, msg.model) {
+		if m.sameModel(r.Model, msg.model) {
 			f.loaded = true
 			f.busy = f.busy || r.InUse
 		} else {
@@ -149,7 +153,7 @@ func (m *Model) onProbe(msg probeMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	for i := range msg.configs {
-		if dmr.SameModel(msg.configs[i].Model, msg.model) {
+		if m.sameModel(msg.configs[i].Model, msg.model) {
 			c := msg.configs[i]
 			f.current = &c
 		}
@@ -330,9 +334,9 @@ func (m *Model) runtimeFlags(t fit.Target) []string {
 	return flags
 }
 
-func (m *Model) configureRequest() dmr.ConfigureRequest {
+func (m *Model) configureRequest() backend.ConfigureRequest {
 	f := m.fit
-	req := dmr.ConfigureRequest{Model: f.model, RuntimeFlags: m.runtimeFlags(f.target())}
+	req := backend.ConfigureRequest{Model: f.model, RuntimeFlags: m.runtimeFlags(f.target())}
 	if c := f.ctx(); c > 0 {
 		n := int32(c)
 		req.ContextSize = &n
@@ -414,26 +418,35 @@ func (m *Model) applyFit() (tea.Model, tea.Cmd) {
 	m.loadKind = loadWarm
 	m.screen = screenLoading
 	m.clearErr()
-	m.status = fmt.Sprintf("Loading %s · ctx %s · %s…", (dmr.Model{ID: f.model}).DisplayName(), ctxLabel(f.ctx()), m.targetName(t))
+	m.status = fmt.Sprintf("Loading %s · ctx %s · %s…", m.displayName(f.model), ctxLabel(f.ctx()), m.targetName(t))
 	ctx, gen := m.begin()
-	client, gate, gpus, learned := m.client, m.gate, m.gpu, m.learned
+	be, gate, gpus, learned := m.backend, m.gate, m.gpu, m.learned
+	configurer, canConfigure := backend.ConfigurerOf(be)
+	loader, canLoad := backend.LoaderOf(be)
+	cli := ""
+	if canConfigure {
+		cli = configurer.ConfigureCommand(req)
+	}
 	before := f.usedMiB
 	model := f.model
 	ctxSize := f.ctx()
 	record := !f.loaded && t.Kind != fit.TargetCPU
 	return m, func() tea.Msg {
-		out := applyMsg{gen: gen, model: model, ctx: ctxSize, target: t, cli: req.CLI()}
-		if client == nil {
-			out.err = errors.New("DMR client is not configured")
+		out := applyMsg{gen: gen, model: model, ctx: ctxSize, target: t, cli: cli}
+		if be == nil {
+			out.err = errNoBackend
 			return out
 		}
 		out.err = gate.Do(ctx, func(ctx context.Context) error {
-			if !skipConfigure {
-				if err := client.Configure(ctx, req); err != nil {
+			if !skipConfigure && canConfigure {
+				if err := configurer.Configure(ctx, req); err != nil {
 					return err
 				}
 			}
-			return client.Warm(ctx, model)
+			if !canLoad {
+				return nil
+			}
+			return loader.Warm(ctx, model)
 		})
 		if out.err == nil && record && gpus != nil && len(before) > 0 {
 			after := gpus.Refresh(ctx)
@@ -475,12 +488,12 @@ func (m *Model) onApply(msg applyMsg) (tea.Model, tea.Cmd) {
 		shared = "It runs from system RAM and is shared with every SSH session."
 	}
 	note := fmt.Sprintf("Using %s · ctx %s · %s. %s",
-		(dmr.Model{ID: msg.model}).DisplayName(), ctxLabel(msg.ctx), m.targetName(msg.target), shared)
+		m.displayName(msg.model), ctxLabel(msg.ctx), m.targetName(msg.target), shared)
 	return m.enterChat(msg.model, note)
 }
 
 func applyError(err error, f *fitState) (display, detail string) {
-	if errors.Is(err, dmr.ErrRunnerBusy) {
+	if errors.Is(err, backend.ErrRunnerBusy) {
 		cur := ""
 		if f != nil && f.current != nil && f.current.ContextSize > 0 {
 			cur = " It is running with ctx " + ctxLabel(f.current.ContextSize) + "."
@@ -598,6 +611,9 @@ func (m *Model) onFitKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "u":
+		if m.backend != nil && !m.canUnload() {
+			return m, nil
+		}
 		return m.freeAndRecheck()
 	case "esc":
 		switch {
@@ -645,16 +661,20 @@ func (m *Model) freeAndRecheck() (tea.Model, tea.Cmd) {
 	m.screen = screenLoading
 	m.status = "Unloading idle models…"
 	ctx, gen := m.begin()
-	client, gate := m.client, m.gate
+	be, gate := m.backend, m.gate
+	unloader, canUnload := backend.UnloaderOf(be)
 	m.fit.fromChat = fromChat
 	return m, func() tea.Msg {
-		if client == nil {
-			return freedMsg{gen: gen, model: model, err: errors.New("DMR client is not configured")}
+		if be == nil {
+			return freedMsg{gen: gen, model: model, err: errNoBackend}
+		}
+		if !canUnload {
+			return freedMsg{gen: gen, model: model}
 		}
 		var n int
 		err := gate.Do(ctx, func(ctx context.Context) error {
 			var uerr error
-			n, uerr = client.UnloadAll(ctx)
+			n, uerr = unloader.UnloadAll(ctx)
 			return uerr
 		})
 		return freedMsg{gen: gen, model: model, n: n, err: err}

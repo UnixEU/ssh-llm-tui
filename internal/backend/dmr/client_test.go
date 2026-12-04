@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 func TestListModels(t *testing.T) {
@@ -43,7 +45,7 @@ func TestListModels(t *testing.T) {
 	if models[0].ID != "docker.io/ai/gpt-oss:20b" || models[1].ID != "docker.io/ai/qwen3.8:27b-q4_K_M" {
 		t.Fatalf("order %+v", models)
 	}
-	if models[0].DisplayName() != "ai/gpt-oss:20b" || models[1].DisplayName() != "ai/qwen3.8:27b-q4_K_M" {
+	if c.DisplayName(models[0].ID) != "ai/gpt-oss:20b" || c.DisplayName(models[1].ID) != "ai/qwen3.8:27b-q4_K_M" {
 		t.Fatalf("display names %+v %+v", models[0], models[1])
 	}
 	if models[0].OwnedBy != "docker" || models[0].Summary() != "local model" {
@@ -60,7 +62,7 @@ func TestListModelsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if models[0].ID != "ai/alpha" || models[0].Parameters != "360" || models[0].DisplayName() != "ai/alpha" {
+	if models[0].ID != "ai/alpha" || models[0].Parameters != "360" || DisplayName(models[0].ID) != "ai/alpha" {
 		t.Fatalf("alpha %+v", models[0])
 	}
 	if models[1].ContextWindow != 8192 || !strings.Contains(models[1].Summary(), "Q4_K_M") {
@@ -90,7 +92,7 @@ func TestListModelsHTTPError(t *testing.T) {
 	defer srv.Close()
 	c := testClient(t, srv.URL)
 	_, err := c.ListModels(context.Background())
-	var httpErr *HTTPError
+	var httpErr *backend.HTTPError
 	if !errors.As(err, &httpErr) {
 		t.Fatalf("err = %v", err)
 	}
@@ -154,7 +156,7 @@ func TestWarmError(t *testing.T) {
 	defer srv.Close()
 	c := testClient(t, srv.URL)
 	err := c.Warm(context.Background(), "missing")
-	var httpErr *HTTPError
+	var httpErr *backend.HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusNotFound {
 		t.Fatalf("err = %v", err)
 	}
@@ -212,7 +214,7 @@ func TestChatStreamSSE(t *testing.T) {
 	defer srv.Close()
 
 	c := testClient(t, srv.URL)
-	ch := c.ChatStream(context.Background(), "ai/smollm2", []Message{{Role: "user", Content: "hi"}})
+	ch := c.ChatStream(context.Background(), "ai/smollm2", []backend.Message{{Role: "user", Content: "hi"}})
 	var content, reasoning string
 	done := false
 	for ev := range ch {
@@ -245,7 +247,7 @@ func TestChatStreamJSONBody(t *testing.T) {
 	c := testClient(t, srv.URL)
 	var got string
 	done := false
-	for ev := range c.ChatStream(context.Background(), "m", []Message{{Role: "user", Content: "q"}}) {
+	for ev := range c.ChatStream(context.Background(), "m", []backend.Message{{Role: "user", Content: "q"}}) {
 		if ev.Err != nil {
 			t.Fatal(ev.Err)
 		}
@@ -264,7 +266,7 @@ func TestChatStreamErrorStatus(t *testing.T) {
 	defer srv.Close()
 	c := testClient(t, srv.URL)
 	ev := <-c.ChatStream(context.Background(), "m", nil)
-	var httpErr *HTTPError
+	var httpErr *backend.HTTPError
 	if !errors.As(ev.Err, &httpErr) || httpErr.Status != 500 {
 		t.Fatalf("event %+v", ev)
 	}
@@ -292,7 +294,7 @@ func TestChatStreamReasoningToleratesOddJSON(t *testing.T) {
 
 	const fullID = "docker.io/ai/gpt-oss:20b"
 	var content, reasoning string
-	for ev := range testClient(t, srv.URL).ChatStream(context.Background(), fullID, []Message{{Role: "user", Content: "hi"}}) {
+	for ev := range testClient(t, srv.URL).ChatStream(context.Background(), fullID, []backend.Message{{Role: "user", Content: "hi"}}) {
 		if ev.Err != nil {
 			t.Fatal(ev.Err)
 		}
@@ -333,7 +335,7 @@ func TestChatStreamCancel(t *testing.T) {
 	defer srv.Close()
 	c := testClient(t, srv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := c.ChatStream(ctx, "m", []Message{{Role: "user", Content: "q"}})
+	ch := c.ChatStream(ctx, "m", []backend.Message{{Role: "user", Content: "q"}})
 	<-started
 	cancel()
 	deadline := time.After(2 * time.Second)
@@ -384,9 +386,9 @@ func TestChatStreamUsage(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := testClient(t, srv.URL)
-	var usage *Usage
+	var usage *backend.Usage
 	content := ""
-	for ev := range c.ChatStream(context.Background(), "m", []Message{{Role: "user", Content: "q"}}) {
+	for ev := range c.ChatStream(context.Background(), "m", []backend.Message{{Role: "user", Content: "q"}}) {
 		if ev.Err != nil {
 			t.Fatal(ev.Err)
 		}
@@ -418,8 +420,8 @@ func TestChatStreamTimingsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var usage *Usage
-	for ev := range c.ChatStream(context.Background(), "m", []Message{{Role: "user", Content: "q"}}) {
+	var usage *backend.Usage
+	for ev := range c.ChatStream(context.Background(), "m", []backend.Message{{Role: "user", Content: "q"}}) {
 		if ev.Usage != nil {
 			usage = ev.Usage
 		}
@@ -430,8 +432,8 @@ func TestChatStreamTimingsOnly(t *testing.T) {
 }
 
 func TestContextError(t *testing.T) {
-	err := &HTTPError{Op: "chat", Status: 400, Body: `{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}`}
-	if !ContextError(err) || ContextError(errors.New("boom")) || ContextError(nil) {
+	err := &backend.HTTPError{Op: "chat", Status: 400, Body: `{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}`}
+	if !backend.ContextError(err) || backend.ContextError(errors.New("boom")) || backend.ContextError(nil) {
 		t.Fatal("ContextError")
 	}
 }

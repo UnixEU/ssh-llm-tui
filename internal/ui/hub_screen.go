@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/diskspace"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/hub"
 	"github.com/UnixEU/ssh-llm-tui/internal/pull"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -73,7 +73,7 @@ type hubTickMsg struct{}
 
 // hubReady reports whether the Docker Hub screen is available.
 func (m *Model) hubReady() bool {
-	return m.hubc != nil && m.pulls != nil && m.client != nil
+	return m.hubc != nil && m.pulls != nil && backend.Has(m.backend, backend.CapPull)
 }
 
 // activePulls counts queued and running pulls of every user.
@@ -428,7 +428,7 @@ func (m *Model) installed(ref string) bool {
 		}
 	}
 	for _, md := range m.models {
-		if dmr.SameModel(md.ID, ref) || dmr.SameModel(md.ID, strings.TrimSuffix(ref, ":latest")) {
+		if m.sameModel(md.ID, ref) || m.sameModel(md.ID, strings.TrimSuffix(ref, ":latest")) {
 			return true
 		}
 	}

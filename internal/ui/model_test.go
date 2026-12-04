@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/uploads"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -24,6 +25,7 @@ func testModel(t *testing.T) *Model {
 	}
 	m := New(Options{
 		Config:   cfg,
+		Backend:  newFakeBackend(dmr.Caps),
 		Renderer: lipgloss.NewRenderer(io.Discard),
 		User:     "user",
 		Version:  "0.1.0",
@@ -68,8 +70,8 @@ func TestModelListErrorIsDistinctFromEmpty(t *testing.T) {
 
 func TestViewFitsTerminal(t *testing.T) {
 	m := testModel(t)
-	m.models = []dmr.Model{{ID: "ai/smollm2", Parameters: "360M"}}
-	cmd := m.list.SetItems(modelItems(m.models))
+	m.models = []backend.Model{{ID: "ai/smollm2", Parameters: "360M"}}
+	cmd := m.list.SetItems(modelItems(m.backend, m.models))
 	if cmd != nil {
 		_ = cmd()
 	}

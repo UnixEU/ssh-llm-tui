@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -32,8 +33,8 @@ func TestCtxGaugeUsesUsageThenEstimates(t *testing.T) {
 		t.Fatalf("estimate gauge %q", g)
 	}
 	m.turns = []turn{{role: roleUser, content: "hi"}, {role: roleAssistant, content: "hello"}}
-	m.absorbUsage(&dmr.Usage{PromptTokens: 4000, CompletionTokens: 96, TokensPerSecond: 30})
-	m.absorbUsage(&dmr.Usage{PromptTokens: 4000, CompletionTokens: 100})
+	m.absorbUsage(&backend.Usage{PromptTokens: 4000, CompletionTokens: 96, TokensPerSecond: 30})
+	m.absorbUsage(&backend.Usage{PromptTokens: 4000, CompletionTokens: 100})
 	m.commitUsage()
 	if m.usage.TokensPerSecond != 30 {
 		t.Fatalf("speed lost: %+v", m.usage)
@@ -126,7 +127,7 @@ func TestCompressReplacesOlderTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(Options{Config: cfg, Client: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background()})
+	m := New(Options{Config: cfg, Backend: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background()})
 	m.width, m.height = 100, 30
 	m.layout()
 	m.modelID = "ai/smollm2"
@@ -163,7 +164,7 @@ func TestCompressReplacesOlderTurns(t *testing.T) {
 func TestContextErrorHint(t *testing.T) {
 	m := testModel(t)
 	m.streaming = true
-	m.finishStream(&dmr.HTTPError{Op: "chat", Status: 400, Body: "exceeds the available context size"})
+	m.finishStream(&backend.HTTPError{Op: "chat", Status: 400, Body: "exceeds the available context size"})
 	if !strings.Contains(m.errText, "ctrl+x to compress") {
 		t.Fatalf("%q", m.errText)
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 func pullClient(t *testing.T, h http.HandlerFunc) *Client {
@@ -37,8 +39,8 @@ func TestPullStreamsProgress(t *testing.T) {
 		fmt.Fprintln(w, `{"type":"progress","total":100,"layer":{"id":"a","size":80,"current":80}}`)
 		fmt.Fprintln(w, `{"type":"success","message":"Model pulled successfully"}`)
 	})
-	var seen []PullProgress
-	if err := c.Pull(context.Background(), "ai/qwen3:8b", func(p PullProgress) { seen = append(seen, p) }); err != nil {
+	var seen []backend.PullProgress
+	if err := c.Pull(context.Background(), "ai/qwen3:8b", func(p backend.PullProgress) { seen = append(seen, p) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 4 || seen[0].Done != 40 || seen[1].Done != 60 || seen[2].Done != 100 || seen[2].Total != 100 {
@@ -86,7 +88,7 @@ func TestPullCancel(t *testing.T) {
 	})
 	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
-	err := c.Pull(ctx, "ai/x", func(PullProgress) { cancel() })
+	err := c.Pull(ctx, "ai/x", func(backend.PullProgress) { cancel() })
 	if err != context.Canceled {
 		t.Fatalf("err = %v", err)
 	}

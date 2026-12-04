@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpu"
 	"github.com/UnixEU/ssh-llm-tui/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,7 +52,7 @@ func TestOpenSessionReachesEmptyModelList(t *testing.T) {
 	srv, err := New(cfg.Server, func(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
 		model := ui.New(ui.Options{
 			Config:   cfg,
-			Client:   client,
+			Backend:  client,
 			Gate:     gate,
 			Renderer: bubbletea.MakeRenderer(sess),
 			User:     sess.User(),

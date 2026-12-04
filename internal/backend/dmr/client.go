@@ -1,4 +1,5 @@
-// Package dmr talks to Docker Model Runner over HTTP.
+// Package dmr is the Docker Model Runner backend. It talks to DMR over HTTP
+// and implements every optional interface of package backend.
 //
 // The client is written against DMR v1.2.9 (image docker/model-runner, CUDA),
 // whose routes are registered under InferencePrefix "/engines":
@@ -28,7 +29,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +38,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 const (
@@ -48,174 +50,6 @@ const (
 	preloadHeader = "X-Preload-Only"
 	userAgent     = "ssh-llm-tui/1.4.5"
 )
-
-// Model is one pulled model, as listed by GET /engines/v1/models.
-type Model struct {
-	ID            string
-	OwnedBy       string
-	Parameters    string
-	Quantization  string
-	Architecture  string
-	Size          string
-	ContextWindow int
-}
-
-// DisplayName is the id shown in the TUI. DMR lists models as
-// "docker.io/ai/gpt-oss:20b"; the picker shows "ai/gpt-oss:20b".
-// API calls still use Model.ID unchanged.
-func (m Model) DisplayName() string {
-	id := strings.TrimSpace(m.ID)
-	for _, prefix := range []string{"docker.io/", "index.docker.io/"} {
-		if strings.HasPrefix(id, prefix) {
-			return strings.TrimPrefix(id, prefix)
-		}
-	}
-	return id
-}
-
-// Summary is a short second line for the picker.
-func (m Model) Summary() string {
-	parts := make([]string, 0, 4)
-	if m.Parameters != "" {
-		parts = append(parts, m.Parameters)
-	}
-	if m.Quantization != "" {
-		parts = append(parts, m.Quantization)
-	}
-	if m.Architecture != "" {
-		parts = append(parts, m.Architecture)
-	}
-	if m.Size != "" {
-		parts = append(parts, m.Size)
-	}
-	if m.ContextWindow > 0 {
-		parts = append(parts, fmt.Sprintf("ctx %d", m.ContextWindow))
-	}
-	if len(parts) == 0 {
-		return "local model"
-	}
-	return strings.Join(parts, " · ")
-}
-
-// Message is one OpenAI chat message.
-// Message is one chat turn. Reasoning is never sent back.
-// Text-only messages marshal content as a JSON string. Parts marshal content
-// as an OpenAI content array (text plus image_url).
-type Message struct {
-	Role    string        `json:"-"`
-	Content string        `json:"-"`
-	Parts   []ContentPart `json:"-"`
-}
-
-// ContentPart is one OpenAI-style content element.
-type ContentPart struct {
-	Type     string    `json:"type"`
-	Text     string    `json:"text,omitempty"`
-	ImageURL *ImageURL `json:"image_url,omitempty"`
-}
-
-// ImageURL is a data URL the backend can decode.
-type ImageURL struct {
-	URL string `json:"url"`
-}
-
-// MarshalJSON keeps text-only content a JSON string.
-func (m Message) MarshalJSON() ([]byte, error) {
-	payload := struct {
-		Role    string `json:"role"`
-		Content any    `json:"content"`
-	}{Role: m.Role, Content: m.Content}
-	if len(m.Parts) > 0 {
-		payload.Content = m.Parts
-	}
-	return json.Marshal(payload)
-}
-
-// ImagePart builds a data-URL image part.
-func ImagePart(mime string, data []byte) ContentPart {
-	return ContentPart{
-		Type:     "image_url",
-		ImageURL: &ImageURL{URL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)},
-	}
-}
-
-// VisionRejected reports whether an error means this model cannot take images.
-func VisionRejected(err error) bool {
-	if err == nil {
-		return false
-	}
-	var httpErr *HTTPError
-	if errors.As(err, &httpErr) {
-		if httpErr.Status < 400 {
-			return false
-		}
-	} else if !looksVisionText(err.Error()) {
-		return false
-	}
-	return looksVisionText(err.Error())
-}
-
-func looksVisionText(s string) bool {
-	s = strings.ToLower(s)
-	for _, n := range []string{"image", "multimodal", "mmproj", "vision", "image_url"} {
-		if strings.Contains(s, n) {
-			return true
-		}
-	}
-	return false
-}
-
-// StreamEvent is one step of a streaming completion.
-type StreamEvent struct {
-	Content   string
-	Reasoning string
-	// Usage is set on the event that carries the token counts, usually
-	// the last chunk before [DONE].
-	Usage *Usage
-	Err   error
-	Done  bool
-}
-
-// Usage is what the backend reports for one request. llama.cpp sends
-// usage when stream_options.include_usage is set, and timings on the last
-// chunk either way.
-type Usage struct {
-	PromptTokens     int
-	CompletionTokens int
-	CachedTokens     int
-	// TokensPerSecond is the generation speed, 0 when unknown.
-	TokensPerSecond float64
-}
-
-// Total is prompt plus completion tokens: the context in use after the reply.
-func (u Usage) Total() int { return u.PromptTokens + u.CompletionTokens }
-
-// ContextError reports whether err is the backend refusing a request that
-// does not fit the loaded context (llama.cpp exceed_context_size_error).
-func ContextError(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "exceed_context_size") || strings.Contains(s, "exceeds the available context size") ||
-		strings.Contains(s, "context length") && strings.Contains(s, "exceed")
-}
-
-// HTTPError is a non-2xx response from DMR.
-type HTTPError struct {
-	Op     string
-	Path   string
-	Status int
-	Body   string
-}
-
-func (e *HTTPError) Error() string {
-	msg := fmt.Sprintf("%s %s: HTTP %d", e.Op, e.Path, e.Status)
-	if e.Body != "" {
-		msg += ": " + e.Body
-	}
-	return msg
-}
 
 // Client is a DMR HTTP client. It is safe for concurrent use.
 type Client struct {
@@ -268,9 +102,45 @@ func New(opts Options) (*Client, error) {
 	}, nil
 }
 
+// Kind names the backend type.
+func (c *Client) Kind() string { return "dmr" }
+
+// Caps reports what DMR supports: everything the app knows how to use.
+func (c *Client) Caps() backend.Caps { return Caps }
+
+// Caps is the capability set of every DMR backend.
+const Caps = backend.CapChat | backend.CapListModels | backend.CapLoad | backend.CapUnload |
+	backend.CapConfigure | backend.CapReadCtx | backend.CapRunning | backend.CapPull
+
+// DisplayName is the id shown in the TUI. DMR lists models as
+// "docker.io/ai/gpt-oss:20b"; the picker shows "ai/gpt-oss:20b".
+// API calls still use the full id unchanged.
+func (c *Client) DisplayName(id string) string { return DisplayName(id) }
+
+// SameModel reports whether two DMR model references name the same model,
+// ignoring the default registry prefix.
+func (c *Client) SameModel(a, b string) bool { return SameModel(a, b) }
+
+// DisplayName strips the default registry prefix from a DMR model id.
+func DisplayName(id string) string {
+	id = strings.TrimSpace(id)
+	for _, prefix := range []string{"docker.io/", "index.docker.io/"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return id
+}
+
+// SameModel reports whether two DMR model references name the same model,
+// ignoring the default registry prefix.
+func SameModel(a, b string) bool {
+	return strings.EqualFold(DisplayName(a), DisplayName(b))
+}
+
 // ListModels returns models already pulled into DMR. The slice is empty when
 // DMR has no models. It is never nil.
-func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
+func (c *Client) ListModels(ctx context.Context) ([]backend.Model, error) {
 	ctx, cancel := c.withTimeout(ctx, c.requestTimeout)
 	defer cancel()
 
@@ -288,19 +158,19 @@ func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
 		return nil, fmt.Errorf("list models: read body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &HTTPError{Op: "list models", Path: pathModels, Status: resp.StatusCode, Body: errorBody(body)}
+		return nil, &backend.HTTPError{Op: "list models", Path: pathModels, Status: resp.StatusCode, Body: backend.ErrorBody(body)}
 	}
 
 	var payload openAIList
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("list models: decode: %w", err)
 	}
-	models := make([]Model, 0, len(payload.Data))
+	models := make([]backend.Model, 0, len(payload.Data))
 	for _, item := range payload.Data {
 		if strings.TrimSpace(item.ID) == "" {
 			continue
 		}
-		m := Model{ID: item.ID, OwnedBy: item.OwnedBy}
+		m := backend.Model{ID: item.ID, OwnedBy: item.OwnedBy}
 		if item.DMR != nil {
 			m.Parameters = string(item.DMR.Parameters)
 			m.Quantization = string(item.DMR.Quantization)
@@ -324,7 +194,7 @@ func (c *Client) Warm(ctx context.Context, model string) error {
 
 	body, err := json.Marshal(chatRequest{
 		Model:    model,
-		Messages: []Message{},
+		Messages: []backend.Message{},
 	})
 	if err != nil {
 		return err
@@ -343,7 +213,7 @@ func (c *Client) Warm(ctx context.Context, model string) error {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{Op: "warm " + model, Path: pathChat, Status: resp.StatusCode, Body: errorBody(respBody)}
+		return &backend.HTTPError{Op: "warm " + model, Path: pathChat, Status: resp.StatusCode, Body: backend.ErrorBody(respBody)}
 	}
 	return nil
 }
@@ -371,7 +241,7 @@ func (c *Client) UnloadAll(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("unload: read body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, &HTTPError{Op: "unload", Path: pathUnload, Status: resp.StatusCode, Body: errorBody(respBody)}
+		return 0, &backend.HTTPError{Op: "unload", Path: pathUnload, Status: resp.StatusCode, Body: backend.ErrorBody(respBody)}
 	}
 	if len(bytes.TrimSpace(respBody)) == 0 {
 		return 0, nil
@@ -386,8 +256,8 @@ func (c *Client) UnloadAll(ctx context.Context) (int, error) {
 // ChatStream starts a streaming chat completion. Events are sent until Done
 // or Err, then the channel is closed. The call itself does not block on the
 // network. Cancelling ctx stops the stream.
-func (c *Client) ChatStream(ctx context.Context, model string, messages []Message) <-chan StreamEvent {
-	out := make(chan StreamEvent)
+func (c *Client) ChatStream(ctx context.Context, model string, messages []backend.Message) <-chan backend.StreamEvent {
+	out := make(chan backend.StreamEvent)
 	go func() {
 		defer close(out)
 		c.stream(ctx, model, messages, out)
@@ -395,7 +265,7 @@ func (c *Client) ChatStream(ctx context.Context, model string, messages []Messag
 	return out
 }
 
-func (c *Client) stream(ctx context.Context, model string, messages []Message, out chan<- StreamEvent) {
+func (c *Client) stream(ctx context.Context, model string, messages []backend.Message, out chan<- backend.StreamEvent) {
 	creq := chatRequest{
 		Model:    model,
 		Messages: messages,
@@ -406,12 +276,12 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 	}
 	body, err := json.Marshal(creq)
 	if err != nil {
-		send(ctx, out, StreamEvent{Err: err})
+		send(ctx, out, backend.StreamEvent{Err: err})
 		return
 	}
 	req, err := c.newRequest(ctx, http.MethodPost, pathChat, bytes.NewReader(body))
 	if err != nil {
-		send(ctx, out, StreamEvent{Err: err})
+		send(ctx, out, backend.StreamEvent{Err: err})
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -419,13 +289,13 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		send(ctx, out, StreamEvent{Err: fmt.Errorf("chat: %w", err)})
+		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: %w", err)})
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		send(ctx, out, StreamEvent{Err: &HTTPError{Op: "chat", Path: pathChat, Status: resp.StatusCode, Body: errorBody(b)}})
+		send(ctx, out, backend.StreamEvent{Err: &backend.HTTPError{Op: "chat", Path: pathChat, Status: resp.StatusCode, Body: backend.ErrorBody(b)}})
 		return
 	}
 
@@ -433,21 +303,21 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 	peek, err := reader.Peek(1)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			send(ctx, out, StreamEvent{Done: true})
+			send(ctx, out, backend.StreamEvent{Done: true})
 			return
 		}
-		send(ctx, out, StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
+		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
 		return
 	}
 	if peek[0] == '{' {
 		raw, err := io.ReadAll(io.LimitReader(reader, 8<<20))
 		if err != nil {
-			send(ctx, out, StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
+			send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
 			return
 		}
 		ev, err := eventFromJSON(raw)
 		if err != nil {
-			send(ctx, out, StreamEvent{Err: err})
+			send(ctx, out, backend.StreamEvent{Err: err})
 			return
 		}
 		if ev.Content != "" || ev.Reasoning != "" || ev.Usage != nil {
@@ -455,7 +325,7 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 				return
 			}
 		}
-		send(ctx, out, StreamEvent{Done: true})
+		send(ctx, out, backend.StreamEvent{Done: true})
 		return
 	}
 
@@ -463,7 +333,7 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		if ctx.Err() != nil {
-			send(ctx, out, StreamEvent{Err: ctx.Err()})
+			send(ctx, out, backend.StreamEvent{Err: ctx.Err()})
 			return
 		}
 		line := strings.TrimRight(sc.Text(), "\r")
@@ -479,12 +349,12 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 			continue
 		}
 		if data == "[DONE]" {
-			send(ctx, out, StreamEvent{Done: true})
+			send(ctx, out, backend.StreamEvent{Done: true})
 			return
 		}
 		ev, err := eventFromJSON([]byte(data))
 		if err != nil {
-			send(ctx, out, StreamEvent{Err: fmt.Errorf("chat: decode chunk: %w", err)})
+			send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: decode chunk: %w", err)})
 			return
 		}
 		if ev.Err != nil {
@@ -499,21 +369,21 @@ func (c *Client) stream(ctx context.Context, model string, messages []Message, o
 		}
 	}
 	if err := sc.Err(); err != nil {
-		send(ctx, out, StreamEvent{Err: fmt.Errorf("chat: stream: %w", err)})
+		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: stream: %w", err)})
 		return
 	}
-	send(ctx, out, StreamEvent{Done: true})
+	send(ctx, out, backend.StreamEvent{Done: true})
 }
 
-func eventFromJSON(raw []byte) (StreamEvent, error) {
+func eventFromJSON(raw []byte) (backend.StreamEvent, error) {
 	var chunk streamChunk
 	if err := json.Unmarshal(raw, &chunk); err != nil {
-		return StreamEvent{}, err
+		return backend.StreamEvent{}, err
 	}
 	if chunk.Error != nil && chunk.Error.Message != "" {
-		return StreamEvent{Err: errors.New(chunk.Error.Message)}, nil
+		return backend.StreamEvent{Err: errors.New(chunk.Error.Message)}, nil
 	}
-	ev := StreamEvent{Usage: chunk.usage()}
+	ev := backend.StreamEvent{Usage: chunk.usage()}
 	if len(chunk.Choices) > 0 {
 		delta := chunk.Choices[0].Delta
 		msg := chunk.Choices[0].Message
@@ -541,7 +411,7 @@ func firstText(values ...string) string {
 	return ""
 }
 
-func send(ctx context.Context, out chan<- StreamEvent, ev StreamEvent) bool {
+func send(ctx context.Context, out chan<- backend.StreamEvent, ev backend.StreamEvent) bool {
 	select {
 	case <-ctx.Done():
 		return false
@@ -609,10 +479,10 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 }
 
 type chatRequest struct {
-	Model         string         `json:"model"`
-	Messages      []Message      `json:"messages"`
-	Stream        bool           `json:"stream,omitempty"`
-	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+	Model         string            `json:"model"`
+	Messages      []backend.Message `json:"messages"`
+	Stream        bool              `json:"stream,omitempty"`
+	StreamOptions *streamOptions    `json:"stream_options,omitempty"`
 }
 
 type streamOptions struct {
@@ -677,11 +547,11 @@ type streamChunk struct {
 
 // usage merges usage and timings. Usage wins for the counts; timings fill
 // in when usage is missing and always give the speed.
-func (c streamChunk) usage() *Usage {
+func (c streamChunk) usage() *backend.Usage {
 	if c.Usage == nil && c.Timings == nil {
 		return nil
 	}
-	var u Usage
+	var u backend.Usage
 	if c.Usage != nil {
 		u.PromptTokens = c.Usage.PromptTokens
 		u.CompletionTokens = c.Usage.CompletionTokens

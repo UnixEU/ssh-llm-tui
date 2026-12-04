@@ -18,12 +18,12 @@ func TestLeaveSkipsUnloadWhileAnotherSessionIsConnected(t *testing.T) {
 	tr := New(Options{
 		Timeout: time.Second,
 		Log:     log.New(io.Discard, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			mu.Lock()
 			calls++
 			mu.Unlock()
 			return 1, nil
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Enter()
@@ -45,10 +45,10 @@ func TestLastSessionUnloads(t *testing.T) {
 	tr := New(Options{
 		Timeout: time.Second,
 		Log:     log.New(io.Discard, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			done <- 3
 			return 3, nil
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Leave()
@@ -83,10 +83,10 @@ func TestUnloadSkippedWhenSessionConnectsWhileWaitingForGPU(t *testing.T) {
 		Gate:    gate,
 		Timeout: time.Second,
 		Log:     log.New(io.Discard, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			calls++
 			return 1, nil
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Leave()
@@ -106,10 +106,10 @@ func TestUnloadTimeoutIsLogged(t *testing.T) {
 	tr := New(Options{
 		Timeout: 40 * time.Millisecond,
 		Log:     log.New(&buf, "", 0),
-		Unload: func(ctx context.Context) (int, error) {
+		Unload: UnloadFunc(func(ctx context.Context) (int, error) {
 			<-ctx.Done()
 			return 0, ctx.Err()
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Leave()
@@ -128,10 +128,10 @@ func TestUnloadIfSoleSkipsWhenOthersConnected(t *testing.T) {
 	tr := New(Options{
 		Timeout: time.Second,
 		Log:     log.New(io.Discard, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			calls++
 			return 1, nil
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Enter()
@@ -145,9 +145,9 @@ func TestUnloadIfSoleUnloadsTheOnlySession(t *testing.T) {
 	tr := New(Options{
 		Timeout: time.Second,
 		Log:     log.New(io.Discard, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			return 2, nil
-		},
+		}),
 	})
 	tr.Enter()
 	n, skipped, err := tr.UnloadIfSole(context.Background())
@@ -161,9 +161,9 @@ func TestUnloadErrorIsLogged(t *testing.T) {
 	tr := New(Options{
 		Timeout: time.Second,
 		Log:     log.New(&buf, "", 0),
-		Unload: func(context.Context) (int, error) {
+		Unload: UnloadFunc(func(context.Context) (int, error) {
 			return 0, errors.New("runner busy")
-		},
+		}),
 	})
 	tr.Enter()
 	tr.Leave()

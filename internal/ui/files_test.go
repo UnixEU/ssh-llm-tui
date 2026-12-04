@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/uploads"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -132,7 +132,7 @@ func TestImagesAttachOnceAndNonVisionSkips(t *testing.T) {
 	if !m.imagesAllowed() {
 		t.Fatal("VISION_MODELS should override the session cache")
 	}
-	errHTTP := &dmr.HTTPError{Status: 400, Body: "vision not supported, no mmproj"}
+	errHTTP := &backend.HTTPError{Status: 400, Body: "vision not supported, no mmproj"}
 	m.cfg.Uploads.VisionModels = ""
 	m.pendingImages = []string{"shot.png"}
 	m.noVision = nil

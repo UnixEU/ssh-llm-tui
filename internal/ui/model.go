@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/diskspace"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/downloads"
 	"github.com/UnixEU/ssh-llm-tui/internal/edits"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
@@ -70,15 +70,17 @@ type turn struct {
 	thinkFor      time.Duration
 }
 
-// SoleUnloader unloads DMR runners when this is the only TUI session.
+// SoleUnloader unloads the backend's models when this is the only TUI session.
 type SoleUnloader interface {
 	UnloadIfSole(ctx context.Context) (int, bool, error)
 }
 
 // Options is everything one SSH session needs to render the app.
 type Options struct {
-	Config   config.Config
-	Client   *dmr.Client
+	Config config.Config
+	// Backend serves models and chat. Optional features are used only when
+	// its capabilities include them. Nil makes every request fail.
+	Backend  backend.Backend
 	Gate     *gpu.Gate
 	Renderer *lipgloss.Renderer
 	User     string
@@ -112,7 +114,7 @@ type Options struct {
 // Model is the bubbletea application for one SSH session.
 type Model struct {
 	cfg       config.Config
-	client    *dmr.Client
+	backend   backend.Backend
 	gate      *gpu.Gate
 	theme     theme
 	user      string
@@ -155,7 +157,7 @@ type Model struct {
 	mouseOn       bool
 	chatVpTop     int
 	chatVpH       int
-	models        []dmr.Model
+	models        []backend.Model
 	modelID       string
 	turns         []turn
 	partial       string
@@ -187,8 +189,8 @@ type Model struct {
 
 	// Context gauge and the ctrl+x panel.
 	ctxDetected  int
-	usage        *dmr.Usage
-	pendingUsage *dmr.Usage
+	usage        *backend.Usage
+	pendingUsage *backend.Usage
 	usageTurns   int
 	summary      string
 	compressing  bool
@@ -215,7 +217,7 @@ type Model struct {
 
 type modelsMsg struct {
 	gen    int
-	models []dmr.Model
+	models []backend.Model
 	err    error
 }
 
@@ -233,8 +235,8 @@ type unloadMsg struct {
 
 type streamMsg struct {
 	gen    int
-	ev     dmr.StreamEvent
-	ch     <-chan dmr.StreamEvent
+	ev     backend.StreamEvent
+	ch     <-chan backend.StreamEvent
 	closed bool
 }
 
@@ -292,7 +294,7 @@ func New(opts Options) *Model {
 
 	return &Model{
 		cfg:       opts.Config,
-		client:    opts.Client,
+		backend:   opts.Backend,
 		gate:      opts.Gate,
 		theme:     th,
 		user:      opts.User,
@@ -512,7 +514,7 @@ func (m *Model) onChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+n":
 		return m.changeModel()
 	case "ctrl+o":
-		if m.streaming || m.modelID == "" || !m.cfg.ConfiguresDMR() {
+		if m.streaming || m.modelID == "" || !m.configures() {
 			return m, nil
 		}
 		m.commitPartial()
@@ -638,7 +640,7 @@ func (m *Model) onModels(msg modelsMsg) (tea.Model, tea.Cmd) {
 	}
 	m.clearErr()
 	m.models = msg.models
-	return m, m.list.SetItems(modelItems(msg.models))
+	return m, m.list.SetItems(modelItems(m.backend, msg.models))
 }
 
 func (m *Model) onWarm(msg warmMsg) (tea.Model, tea.Cmd) {
@@ -651,7 +653,7 @@ func (m *Model) onWarm(msg warmMsg) (tea.Model, tea.Cmd) {
 		m.status = ""
 		return m, nil
 	}
-	shown := (dmr.Model{ID: msg.model}).DisplayName()
+	shown := m.displayName(msg.model)
 	m.ctxSize = 0
 	m.budget = m.baseBudget
 	return m.enterChat(msg.model, "Using "+shown+". This GPU is shared with every SSH session.")
@@ -780,7 +782,7 @@ func (m *Model) selectModel() (tea.Model, tea.Cmd) {
 	if !ok || item.model.ID == "" {
 		return m, nil
 	}
-	if m.cfg.ConfiguresDMR() {
+	if m.configures() {
 		return m.startProbe(item.model.ID, false)
 	}
 	return m.startWarm(item.model.ID)
@@ -790,18 +792,22 @@ func (m *Model) startWarm(id string) (tea.Model, tea.Cmd) {
 	m.loadKind = loadWarm
 	m.screen = screenLoading
 	m.clearErr()
-	m.status = fillModel(m.cfg.Loading.Message, (dmr.Model{ID: id}).DisplayName())
+	m.status = fillModel(m.cfg.Loading.Message, m.displayName(id))
 	ctx, gen := m.begin()
-	if m.client == nil {
+	if m.backend == nil {
 		return m, func() tea.Msg {
-			return warmMsg{gen: gen, model: id, err: errors.New("DMR client is not configured")}
+			return warmMsg{gen: gen, model: id, err: errNoBackend}
 		}
 	}
-	client := m.client
+	loader, ok := backend.LoaderOf(m.backend)
+	if !ok {
+		// The backend loads models on the first request.
+		return m, func() tea.Msg { return warmMsg{gen: gen, model: id} }
+	}
 	gate := m.gate
 	return m, func() tea.Msg {
 		err := gate.Do(ctx, func(ctx context.Context) error {
-			return client.Warm(ctx, id)
+			return loader.Warm(ctx, id)
 		})
 		return warmMsg{gen: gen, model: id, err: err}
 	}
@@ -809,23 +815,30 @@ func (m *Model) startWarm(id string) (tea.Model, tea.Cmd) {
 
 func (m *Model) changeModel() (tea.Model, tea.Cmd) {
 	m.commitPartial()
+	unloader, canUnload := backend.UnloaderOf(m.backend)
+	if m.backend != nil && !canUnload {
+		// Nothing to free: go straight back to the model list.
+		m.modelID = ""
+		m.clearErr()
+		m.status = ""
+		return m.openModels()
+	}
 	m.loadKind = loadUnload
 	m.screen = screenLoading
 	m.clearErr()
 	m.status = "Unloading models to free the shared GPU…"
 	ctx, gen := m.begin()
-	if m.client == nil {
+	if m.backend == nil {
 		return m, func() tea.Msg {
-			return unloadMsg{gen: gen, err: errors.New("DMR client is not configured")}
+			return unloadMsg{gen: gen, err: errNoBackend}
 		}
 	}
-	client := m.client
 	gate := m.gate
 	return m, func() tea.Msg {
 		var n int
 		err := gate.Do(ctx, func(ctx context.Context) error {
 			var uerr error
-			n, uerr = client.UnloadAll(ctx)
+			n, uerr = unloader.UnloadAll(ctx)
 			return uerr
 		})
 		return unloadMsg{gen: gen, n: n, err: err}
@@ -851,17 +864,17 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 	ctx, gen := m.begin()
 	m.streaming = true
 	m.syncTranscript(true)
-	if m.client == nil {
+	if m.backend == nil {
 		return m, func() tea.Msg {
-			return streamMsg{gen: gen, ev: dmr.StreamEvent{Err: errors.New("DMR client is not configured")}}
+			return streamMsg{gen: gen, ev: backend.StreamEvent{Err: errNoBackend}}
 		}
 	}
-	ch := m.client.ChatStream(ctx, m.modelID, m.apiMessages())
+	ch := m.backend.ChatStream(ctx, m.modelID, m.apiMessages())
 	return m, waitStream(gen, ch)
 }
 
-func (m *Model) apiMessages() []dmr.Message {
-	out := make([]dmr.Message, 0, len(m.turns)+1)
+func (m *Model) apiMessages() []backend.Message {
+	out := make([]backend.Message, 0, len(m.turns)+1)
 	sys := m.systemPrompt()
 	if sum := strings.TrimSpace(m.summary); sum != "" {
 		if sys != "" {
@@ -870,7 +883,7 @@ func (m *Model) apiMessages() []dmr.Message {
 		sys += "Summary of the earlier conversation:\n" + sum
 	}
 	if sys != "" {
-		out = append(out, dmr.Message{Role: "system", Content: sys})
+		out = append(out, backend.Message{Role: "system", Content: sys})
 	}
 	if m.files != nil {
 		var ov uploads.Overlay
@@ -880,7 +893,7 @@ func (m *Model) apiMessages() []dmr.Message {
 		res := m.files.ContextWith(m.user, m.budget, ov)
 		m.seen = res.Full
 		if text := res.Text; strings.TrimSpace(text) != "" {
-			out = append(out, dmr.Message{
+			out = append(out, backend.Message{
 				Role:    "user",
 				Content: "Files uploaded into this session. Use them as context.\n\n" + text,
 			})
@@ -890,21 +903,21 @@ func (m *Model) apiMessages() []dmr.Message {
 	for _, item := range m.turns {
 		switch item.role {
 		case roleUser:
-			out = append(out, dmr.Message{Role: "user", Content: item.content})
+			out = append(out, backend.Message{Role: "user", Content: item.content})
 			lastUser = len(out) - 1
 		case roleAssistant:
 			if item.content != "" {
-				out = append(out, dmr.Message{Role: "assistant", Content: item.content})
+				out = append(out, backend.Message{Role: "assistant", Content: item.content})
 			}
 		}
 	}
 	if lastUser >= 0 && m.files != nil && m.imagesAllowed() && !m.skipImages {
 		imgs := m.files.PendingImages(m.user)
 		if len(imgs) > 0 {
-			parts := []dmr.ContentPart{{Type: "text", Text: out[lastUser].Content}}
+			parts := []backend.ContentPart{{Type: "text", Text: out[lastUser].Content}}
 			names := make([]string, 0, len(imgs))
 			for _, img := range imgs {
-				parts = append(parts, dmr.ImagePart(img.MIME, img.Data))
+				parts = append(parts, backend.ImagePart(img.MIME, img.Data))
 				names = append(names, img.Name)
 			}
 			out[lastUser].Parts = parts
@@ -918,7 +931,7 @@ const visionNotice = "This model does not accept images (no vision/mmproj). Text
 
 func (m *Model) imagesAllowed() bool {
 	id := m.modelID
-	disp := (dmr.Model{ID: id}).DisplayName()
+	disp := m.displayName(id)
 	if matchGlobList(m.cfg.Uploads.VisionModels, id, disp) {
 		return true
 	}
@@ -939,7 +952,7 @@ func (m *Model) hasPendingImages() bool {
 }
 
 func (m *Model) retryWithoutImages(err error) bool {
-	if m.imageRetried || len(m.pendingImages) == 0 || !dmr.VisionRejected(err) {
+	if m.imageRetried || len(m.pendingImages) == 0 || !backend.VisionRejected(err) {
 		return false
 	}
 	if m.noVision == nil {
@@ -960,10 +973,10 @@ func (m *Model) retryWithoutImages(err error) bool {
 }
 
 func (m *Model) restartStream() tea.Cmd {
-	if m.client == nil {
+	if m.backend == nil {
 		gen := m.gen
 		return func() tea.Msg {
-			return streamMsg{gen: gen, ev: dmr.StreamEvent{Err: errors.New("DMR client is not configured")}}
+			return streamMsg{gen: gen, ev: backend.StreamEvent{Err: errNoBackend}}
 		}
 	}
 	if m.cancel != nil {
@@ -975,7 +988,7 @@ func (m *Model) restartStream() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
-	ch := m.client.ChatStream(ctx, m.modelID, m.apiMessages())
+	ch := m.backend.ChatStream(ctx, m.modelID, m.apiMessages())
 	return waitStream(m.gen, ch)
 }
 
@@ -1062,7 +1075,7 @@ func (m *Model) filesBoxRows() int {
 	return n
 }
 
-func waitStream(gen int, ch <-chan dmr.StreamEvent) tea.Cmd {
+func waitStream(gen int, ch <-chan backend.StreamEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
@@ -1147,14 +1160,14 @@ func (m *Model) startFetch() tea.Cmd {
 	if m.status == "" {
 		m.status = m.cfg.Models.Loading
 	}
-	if m.client == nil {
+	if m.backend == nil {
 		return func() tea.Msg {
-			return modelsMsg{gen: gen, err: errors.New("DMR client is not configured")}
+			return modelsMsg{gen: gen, err: errNoBackend}
 		}
 	}
-	client := m.client
+	be := m.backend
 	return func() tea.Msg {
-		models, err := client.ListModels(ctx)
+		models, err := be.ListModels(ctx)
 		return modelsMsg{gen: gen, models: models, err: err}
 	}
 }

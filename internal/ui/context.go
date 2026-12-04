@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/think"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -32,20 +32,21 @@ type compressMsg struct {
 
 // fetchCtxSize asks DMR for the configured context of model.
 func (m *Model) fetchCtxSize(model string) tea.Cmd {
-	if m.client == nil || model == "" {
+	reader, ok := backend.ContextReaderOf(m.backend)
+	if !ok || model == "" {
 		return nil
 	}
-	client, gen, parent := m.client, m.gen, m.session
+	be, gen, parent := m.backend, m.gen, m.session
 	if parent == nil {
 		parent = context.Background()
 	}
 	return func() tea.Msg {
-		cfgs, err := client.Configs(parent, model)
+		cfgs, err := reader.Configs(parent, model)
 		if err != nil {
 			return ctxSizeMsg{gen: gen, model: model}
 		}
 		for _, c := range cfgs {
-			if c.ContextSize > 0 && dmr.SameModel(c.Model, model) {
+			if c.ContextSize > 0 && be.SameModel(c.Model, model) {
 				return ctxSizeMsg{gen: gen, model: model, size: c.ContextSize}
 			}
 		}
@@ -141,7 +142,7 @@ func (m *Model) ctxGauge() string {
 
 // absorbUsage keeps the latest counts. Speed from an earlier chunk stays
 // when a later one has none.
-func (m *Model) absorbUsage(u *dmr.Usage) {
+func (m *Model) absorbUsage(u *backend.Usage) {
 	if u == nil {
 		return
 	}
@@ -270,8 +271,8 @@ func (m *Model) startCompress() (tea.Model, tea.Cmd) {
 		m.ctxNote = fmt.Sprintf("Nothing to compress: only the last %s are in the history.", plural(m.cfg.Chat.KeepTurns, "exchange", "exchanges"))
 		return m, nil
 	}
-	if m.client == nil {
-		m.ctxNote = "DMR client is not configured."
+	if m.backend == nil {
+		m.ctxNote = "No backend is configured."
 		return m, nil
 	}
 	ctx, gen := m.begin()
@@ -281,16 +282,16 @@ func (m *Model) startCompress() (tea.Model, tea.Cmd) {
 	m.errText = ""
 	m.screen = screenChat
 	m.syncTranscript(true)
-	msgs := []dmr.Message{
+	msgs := []backend.Message{
 		{Role: "system", Content: m.cfg.Chat.CompressPrompt},
 		{Role: "user", Content: compressTranscript(m.summary, m.turns[:cut])},
 	}
-	ch := m.client.ChatStream(ctx, m.modelID, msgs)
+	ch := m.backend.ChatStream(ctx, m.modelID, msgs)
 	return m, collectSummary(gen, cut, ch)
 }
 
 // collectSummary reads the whole stream and keeps only visible text.
-func collectSummary(gen, cut int, ch <-chan dmr.StreamEvent) tea.Cmd {
+func collectSummary(gen, cut int, ch <-chan backend.StreamEvent) tea.Cmd {
 	return func() tea.Msg {
 		var p think.Parser
 		var out strings.Builder
@@ -353,7 +354,7 @@ func (m *Model) viewCtxPanel() string {
 	add := func(label, value string) {
 		lines = append(lines, fmt.Sprintf("%-11s %s", label, value))
 	}
-	add("Model", (dmr.Model{ID: m.modelID}).DisplayName())
+	add("Model", m.displayName(m.modelID))
 	if limit > 0 {
 		add("Size", fmt.Sprintf("%s tokens (%s)", ctxLabel(limit), src))
 	} else {

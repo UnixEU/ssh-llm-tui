@@ -9,31 +9,33 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 func TestConfigureBodies(t *testing.T) {
 	ctx32k := int32(32768)
 	cases := []struct {
 		name string
-		req  ConfigureRequest
+		req  backend.ConfigureRequest
 		want string
 		cli  string
 	}{
 		{
 			name: "context only",
-			req:  ConfigureRequest{Model: "ai/example:7b", ContextSize: &ctx32k},
+			req:  backend.ConfigureRequest{Model: "ai/example:7b", ContextSize: &ctx32k},
 			want: `{"model":"ai/example:7b","context-size":32768}`,
 			cli:  "docker model configure --context-size 32768 ai/example:7b",
 		},
 		{
 			name: "cpu",
-			req:  ConfigureRequest{Model: "ai/example:7b", ContextSize: &ctx32k, RuntimeFlags: []string{"--device", "none"}},
+			req:  backend.ConfigureRequest{Model: "ai/example:7b", ContextSize: &ctx32k, RuntimeFlags: []string{"--device", "none"}},
 			want: `{"model":"ai/example:7b","context-size":32768,"runtime-flags":["--device","none"]}`,
 			cli:  "docker model configure --context-size 32768 ai/example:7b -- --device none",
 		},
 		{
 			name: "single gpu, default context",
-			req:  ConfigureRequest{Model: "ai/example:7b", RuntimeFlags: []string{"--device", "CUDA1"}},
+			req:  backend.ConfigureRequest{Model: "ai/example:7b", RuntimeFlags: []string{"--device", "CUDA1"}},
 			want: `{"model":"ai/example:7b","runtime-flags":["--device","CUDA1"]}`,
 			cli:  "docker model configure ai/example:7b -- --device CUDA1",
 		},
@@ -56,7 +58,7 @@ func TestConfigureBodies(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("body %s\nwant %s", got, tc.want)
 			}
-			if cli := tc.req.CLI(); cli != tc.cli {
+			if cli := testClient(t, "http://127.0.0.1:1").ConfigureCommand(tc.req); cli != tc.cli {
 				t.Fatalf("cli %q", cli)
 			}
 		})
@@ -68,8 +70,8 @@ func TestConfigureConflictIsRunnerBusy(t *testing.T) {
 		http.Error(w, "runner already active", http.StatusConflict)
 	}))
 	defer srv.Close()
-	err := testClient(t, srv.URL).Configure(context.Background(), ConfigureRequest{Model: "ai/x"})
-	if !errors.Is(err, ErrRunnerBusy) {
+	err := testClient(t, srv.URL).Configure(context.Background(), backend.ConfigureRequest{Model: "ai/x"})
+	if !errors.Is(err, backend.ErrRunnerBusy) {
 		t.Fatalf("err = %v", err)
 	}
 	if !strings.Contains(err.Error(), "runner already active") {
@@ -82,9 +84,9 @@ func TestConfigureOtherErrors(t *testing.T) {
 		http.Error(w, `runtime flag "--foo" is not allowed`, http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	err := testClient(t, srv.URL).Configure(context.Background(), ConfigureRequest{Model: "ai/x"})
-	var he *HTTPError
-	if !errors.As(err, &he) || he.Status != 500 || errors.Is(err, ErrRunnerBusy) {
+	err := testClient(t, srv.URL).Configure(context.Background(), backend.ConfigureRequest{Model: "ai/x"})
+	var he *backend.HTTPError
+	if !errors.As(err, &he) || he.Status != 500 || errors.Is(err, backend.ErrRunnerBusy) {
 		t.Fatalf("err = %v", err)
 	}
 }
