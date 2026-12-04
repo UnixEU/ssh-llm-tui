@@ -355,3 +355,90 @@ func TestOwnIdleRunnerCountsAsFree(t *testing.T) {
 		t.Fatalf("busy reclaim %d", f.reclaim)
 	}
 }
+
+// amdProbe feeds a probe with AMD readings.
+func amdProbe(m *Model, info fit.ModelInfo, gpus ...gpuinfo.GPU) {
+	msg := probeMsg{gen: m.gen, model: "docker.io/ai/example:8b", info: info}
+	msg.snap = gpuinfo.Snapshot{OK: len(gpus) > 0, Vendor: gpuinfo.VendorAMD, Source: "sysfs", GPUs: gpus}
+	msg.ram.TotalBytes, msg.ram.AvailableBytes, msg.ram.CPUs = 64*gib, 60*gib, 16
+	m.fit = &fitState{model: msg.model}
+	m.Update(msg)
+}
+
+func TestAMDGPUMemoryGivesVerdicts(t *testing.T) {
+	m := fitModel(t, nil, nil)
+	amdProbe(m, denseModel(), gpuinfo.GPU{Index: 0, Vendor: gpuinfo.VendorAMD, Name: "AMD Radeon RX 7900 XTX", MemTotalMiB: 24560, MemUsedMiB: 260, MemFreeMiB: 24300})
+	view := m.View()
+	if strings.Contains(view, "unknown") || !strings.Contains(view, "fits") || !strings.Contains(view, "23.7 GiB free") {
+		t.Fatalf("view:\n%s", view)
+	}
+}
+
+func TestAMDSharedMemoryIsLabelled(t *testing.T) {
+	m := fitModel(t, nil, nil)
+	amdProbe(m, denseModel(), gpuinfo.GPU{Index: 0, Vendor: gpuinfo.VendorAMD, Shared: true, Name: "AMD Radeon 890M Graphics", MemTotalMiB: 32048, MemUsedMiB: 1512, MemFreeMiB: 30536})
+	if view := m.View(); !strings.Contains(view, "(shared)") {
+		t.Fatalf("view:\n%s", view)
+	}
+}
+
+func TestAMDTargetsUseROCmDeviceNames(t *testing.T) {
+	m := fitModel(t, nil, nil)
+	amdProbe(m, denseModel(),
+		gpuinfo.GPU{Index: 0, Vendor: gpuinfo.VendorAMD, Name: "AMD Radeon RX 7900 XTX", MemTotalMiB: 24560, MemFreeMiB: 24300},
+		gpuinfo.GPU{Index: 1, Vendor: gpuinfo.VendorAMD, Name: "AMD Radeon RX 7900 XT", MemTotalMiB: 20480, MemFreeMiB: 20000})
+	var flags [][]string
+	for _, tg := range m.fit.targets {
+		if tg.Kind == fit.TargetGPU {
+			flags = append(flags, m.runtimeFlags(tg))
+		}
+	}
+	if len(flags) != 2 || flags[0][1] != "ROCm0" || flags[1][1] != "ROCm1" {
+		t.Fatalf("flags %v", flags)
+	}
+	// Auto sums both cards.
+	if got := m.freeSummary(fit.Target{Kind: fit.TargetAuto}); !strings.Contains(got, "23.7 + 19.5") {
+		t.Fatalf("summary %q", got)
+	}
+	// An override beats the vendor default.
+	m2 := fitModel(t, map[string]string{"GPU_DEVICE_PREFIX": "Vulkan"}, nil)
+	amdProbe(m2, denseModel(),
+		gpuinfo.GPU{Index: 0, Vendor: gpuinfo.VendorAMD, Name: "a", MemTotalMiB: 8192, MemFreeMiB: 8000},
+		gpuinfo.GPU{Index: 1, Vendor: gpuinfo.VendorAMD, Name: "b", MemTotalMiB: 8192, MemFreeMiB: 8000})
+	if got := m2.runtimeFlags(m2.fit.targets[1]); got[1] != "Vulkan0" {
+		t.Fatalf("flags %v", got)
+	}
+}
+
+func TestRunningModelOnROCmDeviceIsReclaimed(t *testing.T) {
+	m := fitModel(t, nil, nil)
+	msg := probeMsg{gen: m.gen, model: "docker.io/ai/example:8b", info: denseModel()}
+	msg.snap = gpuinfo.Snapshot{OK: true, Vendor: gpuinfo.VendorAMD, GPUs: []gpuinfo.GPU{
+		{Index: 0, Vendor: gpuinfo.VendorAMD, Name: "a", MemTotalMiB: 8192, MemUsedMiB: 6144, MemFreeMiB: 2048},
+		{Index: 1, Vendor: gpuinfo.VendorAMD, Name: "b", MemTotalMiB: 8192, MemUsedMiB: 100, MemFreeMiB: 8092},
+	}}
+	msg.ram.TotalBytes, msg.ram.AvailableBytes = 64*gib, 60*gib
+	msg.runners = []backend.Runner{{Model: "ai/example:8b"}}
+	msg.configs = []backend.ModelConfig{{Model: "docker.io/ai/example:8b", ContextSize: 8192, RuntimeFlags: []string{"--device", "ROCm0"}}}
+	m.fit = &fitState{model: msg.model}
+	m.Update(msg)
+	if m.fit.reclaim <= 0 || m.fit.gpus[1].FreeBytes != 8092*mibBytes {
+		t.Fatalf("reclaim %d, gpu1 free %d", m.fit.reclaim, m.fit.gpus[1].FreeBytes)
+	}
+}
+
+func TestNoGPUSourceSaysWhyOnTheFitScreen(t *testing.T) {
+	m := fitModel(t, nil, nil)
+	msg := probeMsg{gen: m.gen, model: "docker.io/ai/example:8b", info: denseModel()}
+	msg.snap = gpuinfo.Snapshot{Message: "GPU n/a", Detail: "no GPU memory source found: install amd-smi or rocm-smi, or make /sys readable (nvidia-smi: not found)"}
+	msg.ram.TotalBytes, msg.ram.AvailableBytes = 64*gib, 60*gib
+	m.fit = &fitState{model: msg.model}
+	m.Update(msg)
+	view := m.View()
+	if !strings.Contains(view, "no GPU memory source found") || !strings.Contains(view, "amd-smi") {
+		t.Fatalf("view:\n%s", view)
+	}
+	if r := m.checkAt(8192, fit.Target{}); r.Verdict != fit.Unknown || !strings.Contains(r.Reason, "no GPU memory source found") {
+		t.Fatalf("%+v", r)
+	}
+}

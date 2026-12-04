@@ -23,6 +23,10 @@ type Target struct {
 	Kind TargetKind
 	// GPU is the device index for TargetGPU.
 	GPU int
+	// Prefix is the llama.cpp device-name prefix for TargetGPU: CUDA for
+	// NVIDIA, ROCm for AMD HIP builds, Vulkan for Vulkan builds. Empty
+	// means CUDA.
+	Prefix string
 }
 
 // Key is a stable identifier used for learned usage.
@@ -53,7 +57,11 @@ func (t Target) Label() string {
 func (t Target) RuntimeFlags() []string {
 	switch t.Kind {
 	case TargetGPU:
-		return []string{"--device", "CUDA" + strconv.Itoa(t.GPU)}
+		prefix := t.Prefix
+		if prefix == "" {
+			prefix = "CUDA"
+		}
+		return []string{"--device", prefix + strconv.Itoa(t.GPU)}
 	case TargetCPU:
 		return []string{"--device", "none"}
 	}
@@ -66,6 +74,9 @@ type Device struct {
 	Name       string
 	FreeBytes  int64
 	TotalBytes int64
+	// Shared marks memory taken from system RAM (an AMD APU). The totals
+	// already include the shared pool.
+	Shared bool
 }
 
 // Margins is the headroom kept free on each device:
@@ -178,7 +189,7 @@ func Check(est Estimate, target Target, gpus []Device, ram Device, margins Margi
 		res.Shares = []DeviceShare{share(*dev, est.Model()+est.Overhead, margins)}
 	default:
 		if len(gpus) == 0 {
-			res.Reason = "no GPU statistics (nvidia-smi unavailable)"
+			res.Reason = "no GPU memory statistics available"
 			return res
 		}
 		var free int64

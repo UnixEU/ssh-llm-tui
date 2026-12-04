@@ -165,6 +165,10 @@ func statusRows(gpus []gpuinfo.GPU, sys *sysstat.Snapshot, note string, th confi
 			label += "*"
 		}
 		name := strings.TrimPrefix(strings.TrimSpace(g.Name), "NVIDIA ")
+		name = strings.TrimPrefix(name, "AMD ")
+		if g.Shared {
+			name = "shared " + name
+		}
 		row.cells[colLabel] = statusCell{text: label, bold: g.AppsMiB > 0}
 		row.cells[colName] = statusCell{text: name, bold: g.AppsMiB > 0}
 		row.cells[colMem] = statusCell{text: formatVRAM(g.MemUsedMiB, g.MemTotalMiB), color: heatColor(memHeat(g.MemUsedMiB, g.MemTotalMiB, th))}

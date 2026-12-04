@@ -195,6 +195,9 @@ func TestLoadRejectsBadEnv(t *testing.T) {
 		{"DMR_REQUEST_TIMEOUT": "soon"},
 		{"AUTH_MODE": "keys"},
 		{"GPU_STATS": "yes"},
+		{"GPU_AMD_UNIFIED": "maybe"},
+		{"GPU_DEVICE_PREFIX": "ROCm 0"},
+		{"GPU_DEVICE_PREFIX": "ROCm0"},
 		{"UPLOAD_MAX_BYTES": "nope"},
 		{"CONTEXT_TOKEN_BUDGET": "0"},
 	}
@@ -437,5 +440,25 @@ func TestStatusRowsEnv(t *testing.T) {
 		if _, err := Load(LoadOptions{Getenv: func(k string) string { return env[k] }}); err == nil {
 			t.Fatalf("STATUS_ROWS=%s accepted", bad)
 		}
+	}
+}
+
+func TestAMDGPUEnv(t *testing.T) {
+	cfg, err := Load(LoadOptions{Getenv: func(string) string { return "" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.GPU
+	if g.SMIPath != "nvidia-smi" || g.AMDSMIPath != "amd-smi" || g.ROCmSMIPath != "rocm-smi" || g.AMDUnified != "auto" || g.DevicePrefix != "" {
+		t.Fatalf("defaults %+v", g)
+	}
+	env := map[string]string{"AMD_SMI": " /opt/tools/amd-smi ", "ROCM_SMI": "/opt/tools/rocm-smi", "GPU_AMD_UNIFIED": "OFF", "GPU_DEVICE_PREFIX": "Vulkan"}
+	cfg, err = Load(LoadOptions{Getenv: func(k string) string { return env[k] }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = cfg.GPU
+	if g.AMDSMIPath != "/opt/tools/amd-smi" || g.ROCmSMIPath != "/opt/tools/rocm-smi" || g.AMDUnified != "off" || g.DevicePrefix != "Vulkan" {
+		t.Fatalf("env %+v", g)
 	}
 }

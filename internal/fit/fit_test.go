@@ -304,6 +304,11 @@ func TestRuntimeFlags(t *testing.T) {
 	if f := (Target{Kind: TargetCPU}).RuntimeFlags(); len(f) != 2 || f[1] != "none" {
 		t.Fatalf("cpu flags %v", f)
 	}
+	for prefix, want := range map[string]string{"ROCm": "ROCm1", "Vulkan": "Vulkan1", "": "CUDA1"} {
+		if f := (Target{Kind: TargetGPU, GPU: 1, Prefix: prefix}).RuntimeFlags(); len(f) != 2 || f[1] != want {
+			t.Fatalf("prefix %q: flags %v", prefix, f)
+		}
+	}
 }
 
 func TestLearnedRoundTrip(t *testing.T) {

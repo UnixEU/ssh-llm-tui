@@ -1,21 +1,32 @@
-// Package gpuinfo reads NVIDIA GPU stats with nvidia-smi. One poller serves
-// every SSH session. If the binary is missing the UI shows "GPU n/a".
+// Package gpuinfo reads GPU memory and load. NVIDIA comes from nvidia-smi.
+// AMD comes from amd-smi (JSON), then rocm-smi (JSON), then the amdgpu sysfs
+// files. One poller serves every SSH session. When no source works the UI
+// shows "GPU n/a" and says what it tried.
 package gpuinfo
 
 import (
 	"bufio"
-	"context"
 	"math"
-	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-// GPU is one device from nvidia-smi.
+// Vendor names for GPU.Vendor and Snapshot.Vendor.
+const (
+	VendorNVIDIA = "nvidia"
+	VendorAMD    = "amd"
+)
+
+// GPU is one device.
 type GPU struct {
-	Index       int
+	Index int
+	// Vendor is VendorNVIDIA or VendorAMD.
+	Vendor string
+	// Shared is true for an AMD APU, whose memory is carved out of system
+	// RAM. MemTotalMiB and MemUsedMiB then include the GTT pool (see
+	// README "AMD GPUs").
+	Shared      bool
 	Name        string
 	UUID        string
 	MemUsedMiB  int
@@ -41,11 +52,18 @@ type GPU struct {
 type Snapshot struct {
 	// Disabled is true when GPU_STATS=off.
 	Disabled bool
-	// OK is false when nvidia-smi could not be run or its output did not parse.
+	// OK is false when no source produced a reading.
 	OK      bool
 	Message string
-	GPUs    []GPU
-	At      time.Time
+	// Detail says why OK is false: what was tried and what to do. The
+	// fit screen shows it in place of a bare "unknown".
+	Detail string
+	// Vendor and Source name where the readings came from (VendorNVIDIA,
+	// VendorAMD; "nvidia-smi", "amd-smi", "rocm-smi", "sysfs").
+	Vendor string
+	Source string
+	GPUs   []GPU
+	At     time.Time
 }
 
 // ParseQuery reads the two nvidia-smi CSV blobs.
@@ -161,115 +179,4 @@ func atof(s string) (float64, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-// Poller runs nvidia-smi on an interval.
-type Poller struct {
-	mode     string
-	interval time.Duration
-	bin      string
-	mu       sync.RWMutex
-	snap     Snapshot
-}
-
-// NewPoller builds a poller. mode is "auto" or "off".
-func NewPoller(mode, bin string, interval time.Duration) *Poller {
-	if interval <= 0 {
-		interval = 2 * time.Second
-	}
-	if strings.TrimSpace(bin) == "" {
-		bin = "nvidia-smi"
-	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
-		mode = "auto"
-	}
-	p := &Poller{mode: mode, interval: interval, bin: bin}
-	if mode == "off" {
-		p.snap = Snapshot{Disabled: true, Message: "GPU stats off"}
-	}
-	return p
-}
-
-// Start samples until ctx is cancelled. The first sample runs immediately.
-func (p *Poller) Start(ctx context.Context) {
-	if p == nil || p.mode == "off" {
-		return
-	}
-	p.sample(ctx)
-	t := time.NewTicker(p.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			p.sample(ctx)
-		}
-	}
-}
-
-func (p *Poller) sample(ctx context.Context) {
-	snap := p.query(ctx)
-	p.mu.Lock()
-	p.snap = snap
-	p.mu.Unlock()
-}
-
-func (p *Poller) query(ctx context.Context) Snapshot {
-	gpus, err := p.run(ctx, "--query-gpu=index,name,uuid,memory.used,memory.total,temperature.gpu,power.draw,memory.free,utilization.gpu", "--format=csv,noheader,nounits")
-	if err != nil {
-		return Snapshot{OK: false, Message: "GPU n/a", At: time.Now()}
-	}
-	apps, err := p.run(ctx, "--query-compute-apps=gpu_uuid,used_memory", "--format=csv,noheader,nounits")
-	if err != nil {
-		apps = ""
-	}
-	snap, err := ParseQuery(gpus, apps)
-	if err != nil || !snap.OK {
-		return Snapshot{OK: false, Message: "GPU n/a", At: time.Now()}
-	}
-	return snap
-}
-
-func (p *Poller) run(ctx context.Context, args ...string) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, p.bin, args...)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-// Refresh samples now and returns the result, so a fit check does not act
-// on a reading that is a poll interval old.
-func (p *Poller) Refresh(ctx context.Context) Snapshot {
-	if p == nil || p.mode == "off" {
-		return p.Snapshot()
-	}
-	p.sample(ctx)
-	return p.Snapshot()
-}
-
-// SetSnapshot replaces the latest sample. Tests use it to draw a panel
-// without running nvidia-smi.
-func (p *Poller) SetSnapshot(s Snapshot) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	p.snap = s
-	p.mu.Unlock()
-}
-
-// Snapshot returns the latest sample.
-func (p *Poller) Snapshot() Snapshot {
-	if p == nil {
-		return Snapshot{Disabled: true}
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.snap
 }
