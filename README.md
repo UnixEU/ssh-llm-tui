@@ -168,6 +168,7 @@ Settings ending in `_BYTES` accept plain bytes (`10485760`) or a size with a bin
 | `DMR_BASE_URL` | `http://host.docker.internal:12434` | DMR origin |
 | `DMR_REQUEST_TIMEOUT` | `60s` | chat and list timeout |
 | `DMR_WARM_TIMEOUT` | `10m` | model warm timeout |
+| `DEFAULT_BACKEND` | empty | name of the backend a session starts on, when `backends` lists more than one |
 | `WELCOME_TITLE` | `ssh-llm-tui` | welcome title when the banner is not shown |
 | `WELCOME_MESSAGE` | see YAML | welcome text when the banner is not shown |
 | `WELCOME_HINT` | press any key | line under the welcome text |
@@ -271,6 +272,40 @@ extra_hosts:
 | the Docker host | `http://127.0.0.1:12434` |
 
 `model-runner.docker.internal` without a port is the Docker Desktop name. On Docker Engine the port is 12434, so use `http://model-runner.docker.internal:12434` if you prefer that hostname. Do not point the container at `127.0.0.1:12434`.
+
+### Backends
+
+By default the `dmr` block above defines one backend, named `default`, and nothing else is needed. To describe the model servers explicitly, list them under `backends` in the YAML file. Only the admin writes this list; users cannot add servers.
+
+```yaml
+backends:
+  - name: local-dmr
+    type: dmr
+    url: http://host.docker.internal:12434
+    default: true
+    manage_lifecycle: true
+    local_resources: true
+```
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `name` | required | unique name, 1-40 letters, digits, `.`, `-` or `_` |
+| `type` | required | `dmr`. `llamacpp`, `openai` and `auto` are reserved and are refused with "not supported yet" |
+| `url` | required | `http` or `https` address. No user name, password, query or fragment |
+| `default` | only entry | the backend a session starts on. Exactly one, unless there is a single entry or `DEFAULT_BACKEND` names it |
+| `manage_lifecycle` | `true` for `dmr` | the app may unload models when the last session ends and on `ctrl+n`. Set `false` for a server other clients share |
+| `local_resources` | `false` | the server runs on this host, so the GPU panel and the memory check apply. Set `true` for a runner on this host |
+| `request_timeout`, `warm_timeout` | `60s`, `10m` | per-backend timeouts |
+| `api_key_env`, `api_key_file` | none | name of an environment variable, or path of a file such as a Docker secret, that holds an API key. Not used by `dmr` |
+
+Rules:
+
+- With no `backends` key, the `default` backend is built from `dmr.base_url`, `DMR_BASE_URL` and the `DMR_*` timeouts, and behaves as in earlier releases (`manage_lifecycle` and `local_resources` are both on).
+- With `backends` set, `dmr.*` is legacy and ignored. `DMR_BASE_URL`, `DMR_REQUEST_TIMEOUT` and `DMR_WARM_TIMEOUT` then override the default backend only, and only when it is a `dmr` backend. The startup log says so.
+  The shipped compose files set `DMR_BASE_URL` and both timeouts, so remove those lines when you list backends, or they override your default backend's URL.
+- A key is never written in the file. A field named `api_key`, `key`, `token`, `password` and similar is refused, and so is a URL with a user name or password. Keys are read once at startup, print as `***`, and are left out of logs and error messages. A key file is read as is; Docker secrets are mounted world-readable, so its mode is not checked. Keep the file out of the image and the repository.
+- A new session starts on the default backend. Each backend has its own GPU lock, session count, model-size reader, measured-usage file (the default keeps `FIT_USAGE_PATH`; another backend adds its name before the extension) and pull queue.
+- Features follow what the backend offers: no pull hides the Hub search, no unload turns `ctrl+n` into "back to the list", and a backend without `local_resources` shows `remote backend` in place of the GPU panel and skips the memory check. The context and target pickers still apply, since they configure the server over HTTP.
 
 ## Auth and the host key
 

@@ -103,9 +103,9 @@ func (m *Model) viewModels() string {
 		main = m.theme.spinner.Render(m.spinner.View()+" ") + m.theme.status.Render(nonEmpty(m.cfg.Models.Loading, "Fetching models…"))
 	case m.errText != "":
 		lines := []string{
-			"Could not list models on Docker Model Runner.",
+			"Could not list models on " + m.backendLabel() + ".",
 			"",
-			"URL: " + m.cfg.DMR.BaseURL,
+			"URL: " + m.backendURL(),
 			m.errText,
 			"",
 			"Press r to retry.",
@@ -476,6 +476,10 @@ func (m *Model) statusBlock() string {
 
 func (m *Model) statusData() []statusRow {
 	var sys *sysstat.Snapshot
+	if !m.localResources() {
+		// The figures are this host's, not the backend's.
+		return statusRows(nil, nil, "remote backend", m.gpuThresholds())
+	}
 	if m.sys != nil && m.cfg.SysStatsOn() {
 		s := m.sys.Snapshot()
 		sys = &s

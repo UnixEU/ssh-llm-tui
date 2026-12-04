@@ -55,7 +55,7 @@ func TestCtxGaugeUsesUsageThenEstimates(t *testing.T) {
 		t.Fatalf("unknown size %q", g)
 	}
 	m.onCtxSize(ctxSizeMsg{model: "ai/smollm2", size: 16384})
-	if n, src := m.ctxLimit(); n != 16384 || src != "configured in DMR" {
+	if n, src := m.ctxLimit(); n != 16384 || src != "configured on the backend" {
 		t.Fatalf("detected %d %q", n, src)
 	}
 }

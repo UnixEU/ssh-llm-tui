@@ -23,6 +23,34 @@ dmr:
   request_timeout: 60s
   warm_timeout: 10m
 
+# Model servers. Leave this out and the dmr block above defines one backend
+# named "default", exactly as in earlier releases. To list backends instead,
+# uncomment and edit. The list is written by the admin; users cannot add to
+# it. A key is never written here: name the variable or the file that holds
+# it. A field that looks like an inline key is refused.
+#
+# Only type dmr works in this release; llamacpp, openai and auto are
+# reserved and are refused with "not supported yet".
+#
+# backends:
+#   - name: local-dmr          # unique; DEFAULT_BACKEND refers to it
+#     type: dmr                # dmr (llamacpp, openai, auto: later)
+#     url: http://host.docker.internal:12434
+#     default: true            # exactly one, or the only entry
+#     manage_lifecycle: true   # may unload models when the last session
+#                              # ends; default true for dmr
+#     local_resources: true    # this host's GPU panel and memory check
+#                              # apply; default false for a listed backend
+#     request_timeout: 60s     # default: the shipped dmr.request_timeout
+#     warm_timeout: 10m
+#     # For types that take a key (not dmr). Set one, never both:
+#     # api_key_env: BACKEND_API_KEY
+#     # api_key_file: /run/secrets/backend_key
+#
+# With backends set, dmr.* is legacy and ignored. DMR_BASE_URL,
+# DMR_REQUEST_TIMEOUT and DMR_WARM_TIMEOUT then override the default
+# backend only, and only when it is a dmr backend.
+
 welcome:
   title: ssh-llm-tui
   # Optional ASCII art. Read again every time the welcome screen is shown.

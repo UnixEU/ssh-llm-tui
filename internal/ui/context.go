@@ -67,11 +67,11 @@ func (m *Model) ctxLimit() (int, string) {
 		return m.ctxSize, "chosen for this session"
 	}
 	if m.ctxDetected > 0 {
-		return m.ctxDetected, "configured in DMR"
+		return m.ctxDetected, "configured on the backend"
 	}
 	for _, mod := range m.models {
 		if mod.ID == m.modelID && mod.ContextWindow > 0 {
-			return mod.ContextWindow, "model maximum, DMR may load less"
+			return mod.ContextWindow, "model maximum, the backend may load less"
 		}
 	}
 	return 0, "unknown"

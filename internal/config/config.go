@@ -54,15 +54,24 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 
 // Config is the process configuration.
 type Config struct {
-	Server  Server  `yaml:"server"`
-	DMR     DMR     `yaml:"dmr"`
-	Welcome Welcome `yaml:"welcome"`
-	Models  Models  `yaml:"models"`
-	Loading Loading `yaml:"loading"`
-	Chat    Chat    `yaml:"chat"`
-	Footer  Footer  `yaml:"footer"`
-	Uploads Uploads `yaml:"uploads"`
-	Edit    Edit    `yaml:"edit"`
+	Server Server `yaml:"server"`
+	// DMR is the legacy single-backend block. It builds the backend named
+	// "default" when Backends is empty.
+	DMR DMR `yaml:"dmr"`
+	// Backends is the admin-defined list of model servers. Empty means one
+	// dmr backend built from DMR.
+	Backends []Backend `yaml:"backends"`
+	// DefaultBackend names the backend a new session starts on. Set by Load.
+	DefaultBackend string `yaml:"-"`
+	// Warnings are config notes for the startup log. Set by Load.
+	Warnings []string `yaml:"-"`
+	Welcome  Welcome  `yaml:"welcome"`
+	Models   Models   `yaml:"models"`
+	Loading  Loading  `yaml:"loading"`
+	Chat     Chat     `yaml:"chat"`
+	Footer   Footer   `yaml:"footer"`
+	Uploads  Uploads  `yaml:"uploads"`
+	Edit     Edit     `yaml:"edit"`
 	// Downloads is the read-only folder for edited files and archives.
 	Downloads Downloads `yaml:"downloads"`
 	GPU       GPU       `yaml:"gpu"`
@@ -148,10 +157,10 @@ func (c Config) TargetPicker() bool { return c.Fit.TargetSelect != "off" }
 // CPUAllowed reports whether the CPU target is offered.
 func (c Config) CPUAllowed() bool { return c.Fit.AllowCPU != "off" }
 
-// ConfiguresDMR reports whether the app sends a runtime configuration to
-// DMR before loading. With every fit feature off the app behaves like
-// earlier releases and only warms the model.
-func (c Config) ConfiguresDMR() bool {
+// ConfiguresBackend reports whether the app sends a runtime configuration
+// to the backend before loading. With every fit feature off the app
+// behaves like earlier releases and only warms the model.
+func (c Config) ConfiguresBackend() bool {
 	return c.FitOn() || c.ContextPicker() || c.TargetPicker() || c.Fit.KVCacheType != ""
 }
 
@@ -355,6 +364,7 @@ func Load(opts LoadOptions) (Config, error) {
 		return Config{}, fmt.Errorf("baked-in config: %w", err)
 	}
 
+	legacyInFile := false
 	if opts.Path != "" {
 		raw, err := os.ReadFile(opts.Path)
 		if err != nil {
@@ -368,6 +378,10 @@ func Load(opts LoadOptions) (Config, error) {
 			if err := yaml.Unmarshal(raw, &cfg); err != nil {
 				return Config{}, fmt.Errorf("parse config %s: %w", opts.Path, err)
 			}
+			var top map[string]yaml.Node
+			if yaml.Unmarshal(raw, &top) == nil {
+				_, legacyInFile = top["dmr"]
+			}
 		}
 	}
 
@@ -379,6 +393,9 @@ func Load(opts LoadOptions) (Config, error) {
 		return Config{}, err
 	}
 	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.resolveBackends(getenv, legacyInFile, supportedTypes); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

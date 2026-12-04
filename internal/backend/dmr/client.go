@@ -108,9 +108,11 @@ func (c *Client) Kind() string { return "dmr" }
 // Caps reports what DMR supports: everything the app knows how to use.
 func (c *Client) Caps() backend.Caps { return Caps }
 
-// Caps is the capability set of every DMR backend.
+// Caps is the capability set of a DMR backend. CapLocalResources is the
+// default; config narrows it when the runner is on another host.
 const Caps = backend.CapChat | backend.CapListModels | backend.CapLoad | backend.CapUnload |
-	backend.CapConfigure | backend.CapReadCtx | backend.CapRunning | backend.CapPull
+	backend.CapConfigure | backend.CapReadCtx | backend.CapRunning | backend.CapPull |
+	backend.CapLocalResources
 
 // DisplayName is the id shown in the TUI. DMR lists models as
 // "docker.io/ai/gpt-oss:20b"; the picker shows "ai/gpt-oss:20b".

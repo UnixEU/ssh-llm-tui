@@ -303,7 +303,7 @@ func TestNoConfigureWithoutPassingCheck(t *testing.T) {
 
 func TestFitOffKeepsPlainWarm(t *testing.T) {
 	m := fitModel(t, map[string]string{"FIT_CHECK": "off", "CONTEXT_SELECT": "off", "TARGET_SELECT": "off"}, nil)
-	if m.cfg.ConfiguresDMR() {
+	if m.cfg.ConfiguresBackend() {
 		t.Fatal("all fit features off should keep the old load path")
 	}
 	if budgetFor(0, 8192) != 8192 || budgetFor(32768, 8192) != 24576 || budgetFor(1024, 8192) != 1024 {

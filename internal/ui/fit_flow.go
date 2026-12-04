@@ -99,6 +99,10 @@ func (m *Model) startProbe(id string, fromChat bool) (tea.Model, tea.Cmd) {
 	runners, hasRunners := backend.RunnerListerOf(m.backend)
 	configs, hasConfigs := backend.ContextReaderOf(m.backend)
 	gpus, resolver, readRAM := m.gpu, m.resolver, m.readRAM
+	if !m.localResources() {
+		// This host's GPU and RAM say nothing about a remote backend.
+		gpus, readRAM = nil, nil
+	}
 	return m, func() tea.Msg {
 		msg := probeMsg{gen: gen, model: id}
 		msg.info, msg.infoErr = resolver.Info(id)
@@ -360,7 +364,7 @@ func (m *Model) evaluate() (tea.Model, tea.Cmd) {
 			f.suggestCtx = best
 		}
 	}
-	if !m.cfg.FitOn() {
+	if !m.fitOn() {
 		return m.applyFit()
 	}
 	m.screen = screenFit
@@ -469,7 +473,7 @@ func (m *Model) onApply(msg applyMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		display, detail := applyError(msg.err, m.fit)
 		m.errDetail = detail
-		if m.fit != nil && m.cfg.FitOn() {
+		if m.fit != nil && m.fitOn() {
 			m.screen = screenFit
 			m.fit.errText = display
 			m.errText = ""
