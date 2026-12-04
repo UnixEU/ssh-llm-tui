@@ -3,6 +3,7 @@
 # Do not add a docker.sock mount and do not install the docker CLI in the image.
 # DMR itself is already running on the host (container docker-model-runner).
 # This file does not start a second model runner.
+# For AMD GPUs use docker-compose.amd.yml instead.
 
 # Fixed names, so the container, network and volumes do not depend on the
 # checkout directory name.

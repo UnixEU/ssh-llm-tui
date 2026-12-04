@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.6 (unreleased)
+
+- Add `docker-compose.amd.yml` for hosts with AMD GPUs. It matches `docker-compose.yml` except for the GPU device section (`/dev/kfd` and `/dev/dri`, plus the host `video` and `render` groups). Docker Model Runner still runs on the host; use `docker model install-runner --gpu rocm` (or `--gpu vulkan`). The GPU panel remains NVIDIA-only and shows `n/a` on AMD.
+
 ## 1.4.5
 
 - Markdown replies start at the left edge, the same as raw text. Copying a code block no longer pastes the renderer's left margin in front of every line. Indentation that is part of the reply, such as nested YAML, is unchanged.

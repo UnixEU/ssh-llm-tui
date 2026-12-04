@@ -44,7 +44,7 @@ Click a thumbnail to open the full-size image.
   docker model ls
   ```
 
-- For the GPU panel, the NVIDIA container toolkit on the host. Stats use `NVIDIA_DRIVER_CAPABILITIES=utility`. Inference stays with DMR.
+- For the GPU panel on NVIDIA, the NVIDIA container toolkit on the host. Stats use `NVIDIA_DRIVER_CAPABILITIES=utility`. Inference stays with DMR. On AMD GPUs see [AMD GPUs](#amd-gpus); the panel is NVIDIA-only.
 - Nothing in the compose file starts a second model runner.
 
 From another container, `127.0.0.1:12434` is the container itself. Compose maps `host.docker.internal` to `host-gateway`, and the app uses `http://host.docker.internal:12434`.
@@ -77,6 +77,41 @@ Screens:
 If DMR returns an empty list, the model screen says so and tells you to pull a model on the Docker host, then press `r`.
 
 A help bar sits on the last row of every screen. It wraps or shortens on a narrow terminal, and it is part of the layout so it cannot scroll off.
+
+## AMD GPUs
+
+`docker-compose.yml` is written for NVIDIA. On a host with an AMD GPU, use `docker-compose.amd.yml` instead. It keeps the same service, ports, volumes and settings; only the GPU device section is different. Do not start both files at once: they share the container name, network and volumes.
+
+Requirements on the host:
+
+- The `amdgpu` kernel driver, with `/dev/kfd` and `/dev/dri` present.
+- A GPU that [ROCm supports](https://rocm.docs.amd.com/), or the Vulkan backend below for a wider set of cards.
+- Your user in the `video` and `render` groups. Look the GIDs up with `getent group video render`, then `sudo usermod -aG video,render $USER` and log in again.
+
+Docker Model Runner still runs on the host, not in this compose file. Install it with the ROCm llama.cpp backend:
+
+```bash
+docker model install-runner --backend llama.cpp --gpu rocm
+```
+
+That uses `docker/model-runner:latest-rocm`. If the card is not on ROCm's support list, install the Vulkan backend instead. That uses `docker/model-runner:latest` (Vulkan-backed; there is no `latest-vulkan` tag):
+
+```bash
+docker model install-runner --backend llama.cpp --gpu vulkan
+```
+
+For a consumer card that ROCm does not list, some hosts also need `HSA_OVERRIDE_GFX_VERSION` on the Model Runner container (for example `11.0.0` on many RDNA3 cards). Set that on DMR, not in this compose file. The same applies to `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` if you need to pick a GPU.
+
+Then start the TUI:
+
+```bash
+docker compose -f docker-compose.amd.yml build
+docker compose -f docker-compose.amd.yml up -d
+```
+
+Set `VIDEO_GID` and `RENDER_GID` in `.env` to the host GIDs of the `video` and `render` groups if the group names would resolve to different IDs inside the image. See `.env.example`.
+
+The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` only. On AMD the GPU row shows `n/a` and chat still works. The memory check then uses earlier measured usage, or asks before loading a model of unknown size. Host CPU and RAM in the status block still appear.
 
 ## Keys
 
@@ -374,7 +409,7 @@ Small models follow the format less reliably, and larger edits need context: rai
 
 ## GPU panel
 
-Every screen keeps a status block in the top-right. One poller serves every session (`GPU_POLL_INTERVAL`, default 2s). `GPU_STATS=off` hides the GPU rows. If `nvidia-smi` is missing, the GPU row says `n/a` and chat still works.
+Every screen keeps a status block in the top-right. One poller serves every session (`GPU_POLL_INTERVAL`, default 2s). `GPU_STATS=off` hides the GPU rows. If `nvidia-smi` is missing, the GPU row says `n/a` and chat still works. The poller does not read `rocm-smi` or `amd-smi`, so AMD hosts see `n/a` as well.
 
 The block is a small table, right-aligned as a whole, with the same height on every screen:
 
@@ -459,7 +494,7 @@ Every SSH session shares one GPU. Warming or unloading takes a process-wide lock
 
 ## Memory check
 
-Before a model loads, the app estimates how much memory it needs and compares that with what is free right now (`nvidia-smi` `memory.free` per GPU, `MemAvailable` for the CPU target).
+Before a model loads, the app estimates how much memory it needs and compares that with what is free right now (`nvidia-smi` `memory.free` per GPU, `MemAvailable` for the CPU target). On AMD, `nvidia-smi` is absent, so there are no live VRAM figures; the check uses earlier measured usage, or asks before loading a model of unknown size.
 
 Estimate:
 
