@@ -2,7 +2,7 @@
 
 SSH terminal chat for local or remote models. Connect with `ssh -p 2222 user@host` and you get this app instead of a shell. It talks to [Docker Model Runner](https://docs.docker.com/ai/model-runner/) (DMR), [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, or any OpenAI-compatible HTTP API.
 
-Version 1.5.0. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
+Version 1.5.1. The interface is a terminal UI, built with Go and the Charm stack (Wish, Bubble Tea, Lip Gloss, Bubbles). Released under the MIT license. See [LICENSE](LICENSE) and [CHANGELOG.md](CHANGELOG.md).
 
 The container talks to model servers only over HTTP. It does not mount the Docker socket and it does not call the `docker` CLI, so it cannot start containers. On a DMR backend, models can be pulled through DMR's HTTP API from the Docker Hub screen (`p` on the model list), which can be turned off.
 
@@ -762,7 +762,7 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 go test ./...
 go vet ./...
 go test -race ./...
-docker build -t ssh-llm-tui:1.5.0 .
+docker build -t ssh-llm-tui:1.5.1 .
 ```
 
 Go 1.24 or newer. The module downloads a newer toolchain if the system Go is older.

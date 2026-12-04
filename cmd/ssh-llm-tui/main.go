@@ -33,7 +33,7 @@ import (
 )
 
 // version is the release. The Docker build may override it with -X.
-var version = "1.5.0"
+var version = "1.5.1"
 
 const defaultConfigPath = "/config/config.yaml"
 

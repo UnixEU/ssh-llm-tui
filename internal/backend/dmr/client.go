@@ -47,7 +47,7 @@ const (
 	pathUnload = "/engines/unload"
 
 	preloadHeader = "X-Preload-Only"
-	userAgent     = "ssh-llm-tui/1.5.0"
+	userAgent     = "ssh-llm-tui/1.5.1"
 )
 
 // Client is a DMR HTTP client. It is safe for concurrent use.
