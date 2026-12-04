@@ -88,18 +88,18 @@ func TestComposeFilesParse(t *testing.T) {
 		{
 			file:     "docker-compose.yml",
 			services: []string{"ssh-llm-tui"},
-			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.0"},
+			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.1"},
 		},
 		{
 			file:     "docker-compose.amd.yml",
 			services: []string{"ssh-llm-tui"},
-			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.0"},
+			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.1"},
 		},
 		{
 			file:     "docker-compose.llamacpp.yml",
 			services: []string{"ssh-llm-tui", "llama-server"},
 			image: map[string]string{
-				"ssh-llm-tui":  "ssh-llm-tui:1.5.0",
+				"ssh-llm-tui":  "ssh-llm-tui:1.5.1",
 				"llama-server": "ghcr.io/ggml-org/llama.cpp:server-cuda",
 			},
 			volume: "llama-models",
@@ -109,7 +109,7 @@ func TestComposeFilesParse(t *testing.T) {
 			file:     "docker-compose.llamacpp.amd.yml",
 			services: []string{"ssh-llm-tui", "llama-server"},
 			image: map[string]string{
-				"ssh-llm-tui":  "ssh-llm-tui:1.5.0",
+				"ssh-llm-tui":  "ssh-llm-tui:1.5.1",
 				"llama-server": "ghcr.io/ggml-org/llama.cpp:server-rocm",
 			},
 			volume: "llama-models",
@@ -118,7 +118,7 @@ func TestComposeFilesParse(t *testing.T) {
 		{
 			file:     "docker-compose.openai.yml",
 			services: []string{"ssh-llm-tui"},
-			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.0"},
+			image:    map[string]string{"ssh-llm-tui": "ssh-llm-tui:1.5.1"},
 			secret:   "backend_api_key",
 			noDMR:    true,
 		},

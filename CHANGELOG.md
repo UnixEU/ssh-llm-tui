@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.1 (unreleased)
+## 1.5.1 (2026-12-04)
 
 - Fix the memory check on AMD GPUs. The poller only ran `nvidia-smi`, so on AMD no GPU memory was known and every context size read `? unknown` ("GPU memory unknown"). GPU memory now comes from `nvidia-smi`, then `amd-smi --json`, then `rocm-smi --json`, then the amdgpu driver's files under `/sys/class/drm` (VRAM and GTT sizes, load, temperature, power). The stock container has no AMD tool, so it reads `/sys`, which needs no change to the compose files. First working source wins; the log says which.
 - AMD memory counting: a discrete card counts VRAM only. An APU counts VRAM + GTT (the system memory it can address) and is labelled `shared` in the GPU panel and on the context screen. APUs are recognised by memory type (DDR, LPDDR) from amd-smi, else by a small VRAM carve-out beside a much larger GTT pool. `GPU_AMD_UNIFIED=auto|on|off` overrides this.
