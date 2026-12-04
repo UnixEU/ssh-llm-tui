@@ -290,20 +290,29 @@ backends:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `name` | required | unique name, 1-40 letters, digits, `.`, `-` or `_` |
-| `type` | required | `dmr`. `llamacpp`, `openai` and `auto` are reserved and are refused with "not supported yet" |
-| `url` | required | `http` or `https` address. No user name, password, query or fragment |
+| `type` | required | `dmr` or `openai`. `llamacpp` and `auto` are reserved and are refused with "not supported yet" |
+| `url` | required | `http` or `https` address. No user name, password, query or fragment. `dmr` takes the origin; `openai` takes the API base up to `/v1`, and `/models` and `/chat/completions` are appended |
 | `default` | only entry | the backend a session starts on. Exactly one, unless there is a single entry or `DEFAULT_BACKEND` names it |
 | `manage_lifecycle` | `true` for `dmr` | the app may unload models when the last session ends and on `ctrl+n`. Set `false` for a server other clients share |
 | `local_resources` | `false` | the server runs on this host, so the GPU panel and the memory check apply. Set `true` for a runner on this host |
 | `request_timeout`, `warm_timeout` | `60s`, `10m` | per-backend timeouts |
-| `api_key_env`, `api_key_file` | none | name of an environment variable, or path of a file such as a Docker secret, that holds an API key. Not used by `dmr` |
+| `api_key_env`, `api_key_file` | none | name of an environment variable, or path of a file such as a Docker secret, that holds an API key. Sent as `Authorization: Bearer`. `openai` only |
+| `stream_usage` | `auto` | `auto`, `on` or `off`: ask for token counts (`stream_options.include_usage`). `auto` asks, and stops asking after the server rejects the field with a 400 that names it. When unset, `CONTEXT_USAGE=off` means `off` |
+| `context_window` | none | context size in tokens for the gauge, since an OpenAI-style API cannot report it. `openai` only |
+| `tls.ca_file` | none | PEM bundle trusted in addition to the system roots. `https` only |
+| `tls.insecure_skip_verify` | `false` | turn certificate checks off. Not advised; logged at startup |
+| `allow_insecure_key` | `false` | allow the key over plain `http` to a host that is not loopback |
 
 Rules:
 
 - With no `backends` key, the `default` backend is built from `dmr.base_url`, `DMR_BASE_URL` and the `DMR_*` timeouts, and behaves as in earlier releases (`manage_lifecycle` and `local_resources` are both on).
 - With `backends` set, `dmr.*` is legacy and ignored. `DMR_BASE_URL`, `DMR_REQUEST_TIMEOUT` and `DMR_WARM_TIMEOUT` then override the default backend only, and only when it is a `dmr` backend. The startup log says so.
   The shipped compose files set `DMR_BASE_URL` and both timeouts, so remove those lines when you list backends, or they override your default backend's URL.
-- A key is never written in the file. A field named `api_key`, `key`, `token`, `password` and similar is refused, and so is a URL with a user name or password. Keys are read once at startup, print as `***`, and are left out of logs and error messages. A key file is read as is; Docker secrets are mounted world-readable, so its mode is not checked. Keep the file out of the image and the repository.
+- An `openai` backend offers chat and the model list. The server loads and configures its own models, so there is no load, unload, pull, context or placement setting, `local_resources` and `manage_lifecycle: true` are refused for it, the Hub search and `ctrl+o` are hidden, `ctrl+n` goes back to the list, and the GPU panel is replaced by `remote backend`. The context gauge shows the percentage only when `context_window` is set.
+- A key is sent over `https`, or over `http` to `localhost` and other loopback addresses. Over plain `http` to any other host it is refused at startup unless `allow_insecure_key: true`.
+- A redirect to another host is never followed. When a key is set no redirect is followed at all, so the key is never sent anywhere else. Without a key, redirects inside the same origin are followed (up to five).
+- Failures are named: a rejected key (401, 403), an unknown model or wrong URL (404), a rate limit (429, with `Retry-After`), a server that cannot be reached, a certificate problem, and a refused redirect each get a short cause and a hint. `e` shows the full error with any echoed key replaced by `***`.
+- A key is never written in the file. A field named `api_key`, `key`, `token`, `password` and similar is refused, and so is a URL with a user name or password. Keys are read once at startup, print as `***`, and are left out of logs and error messages. A key file is read as is; Docker secrets are mounted world-readable, so its mode is not checked. Keep the file out of the image and the repository. With compose, pass the variable through `environment:` or mount a `secrets:` file; the shipped files forward neither.
 - A new session starts on the default backend. Each backend has its own GPU lock, session count, model-size reader, measured-usage file (the default keeps `FIT_USAGE_PATH`; another backend adds its name before the extension) and pull queue.
 - Features follow what the backend offers: no pull hides the Hub search, no unload turns `ctrl+n` into "back to the list", and a backend without `local_resources` shows `remote backend` in place of the GPU panel and skips the memory check. The context and target pickers still apply, since they configure the server over HTTP.
 

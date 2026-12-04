@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"crypto/x509"
+	"net"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
@@ -171,5 +175,27 @@ func TestOneLineDoesNotTruncate(t *testing.T) {
 	}
 	if strings.Contains(got, "…") {
 		t.Fatalf("oneLine added an ellipsis: %s", got)
+	}
+}
+
+func TestFormatErrorExplainsServerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{&backend.HTTPError{Op: "chat", Status: 401, Body: `{"error":{"message":"bad key"}}`}, []string{"rejected the API key", "api_key_env or api_key_file"}},
+		{&backend.HTTPError{Op: "chat", Status: 429, RetryAfter: "12"}, []string{"rate limiting", "retry after 12", "try again"}},
+		{&backend.HTTPError{Op: "list models", Status: 404}, []string{"no such address", "ending in /v1"}},
+		{&backend.HTTPError{Op: "chat", Status: 404, Body: "The model `x` does not exist"}, []string{"does not know this model", "refresh"}},
+		{&url.Error{Op: "Get", URL: "https://a.example", Err: x509.UnknownAuthorityError{}}, []string{"unknown authority", "tls.ca_file"}},
+		{&url.Error{Op: "Get", URL: "http://a.example", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, []string{"could not be reached", "url is right"}},
+		{&url.Error{Op: "Get", URL: "http://a.example", Err: &backend.RedirectError{Host: "b.example"}}, []string{"redirected", "url to the address"}},
+	} {
+		display, _ := formatError(tc.err, errChat)
+		for _, w := range tc.want {
+			if !strings.Contains(display, w) {
+				t.Errorf("%v: %q missing %q", tc.err, display, w)
+			}
+		}
 	}
 }

@@ -3,6 +3,10 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,7 +236,7 @@ func TestBuildErrorsNeverCarryTheKey(t *testing.T) {
 
 func TestUnsupportedTypeIsRefused(t *testing.T) {
 	cfg := load(t, "backends:\n  - {name: a, type: dmr, url: 'http://a.example:1'}\n", nil)
-	cfg.Backends[0].Type = config.TypeOpenAI
+	cfg.Backends[0].Type = config.TypeLlamaCpp
 	_, err := New(context.Background(), cfg, Options{})
 	if err == nil || !strings.Contains(err.Error(), "not supported yet") {
 		t.Fatalf("error %v", err)
@@ -245,5 +249,87 @@ func TestShownURLDropsCredentials(t *testing.T) {
 	r := build(t, cfg)
 	if got := r.Default().URL; strings.Contains(got, "pw0rd") || strings.Contains(got, "abc") || got != "http://a.example:1/" {
 		t.Fatalf("url %q", got)
+	}
+}
+
+func TestOpenAIBackendIsChatAndListOnly(t *testing.T) {
+	const key = "sk-test-0123456789abcdef"
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-x"}]}`)
+	}))
+	defer srv.Close()
+	cfg := load(t, `
+backends:
+  - {name: local, type: dmr, url: 'http://a.example:1', default: true}
+  - {name: hosted, type: openai, url: '`+srv.URL+`/v1', api_key_env: HOSTED_KEY, context_window: 65536, stream_usage: off}
+`, map[string]string{"HOSTED_KEY": key})
+	r := build(t, cfg)
+	e, ok := r.Get("hosted")
+	if !ok {
+		t.Fatal("no hosted backend")
+	}
+	if e.Kind != "openai" || e.Backend.Caps() != backend.CapChat|backend.CapListModels {
+		t.Fatalf("kind %q caps %v", e.Kind, e.Backend.Caps())
+	}
+	if e.ManageLifecycle || e.LocalResources || e.Pulls != nil || e.Hub != nil || e.Learned != nil {
+		t.Fatalf("entry %+v", e)
+	}
+	if e.Tracker == nil || e.Gate == nil {
+		t.Fatal("no session state")
+	}
+	if e.Gate == r.Default().Gate || e.Tracker == r.Default().Tracker {
+		t.Fatal("shares state with the dmr backend")
+	}
+	models, err := e.Backend.ListModels(context.Background())
+	if err != nil || len(models) != 1 || models[0].ContextWindow != 65536 {
+		t.Fatalf("models %+v err %v", models, err)
+	}
+	if gotAuth != "Bearer "+key {
+		t.Fatalf("Authorization %q", gotAuth)
+	}
+	if strings.Contains(e.URL, key) || strings.Contains(fmt.Sprintf("%+v", e), key) {
+		t.Fatal("the key is printable from the entry")
+	}
+	// Ending the last session on a backend that cannot unload only counts.
+	e.Tracker.Enter()
+	e.Tracker.Leave()
+}
+
+func TestOpenAIKeyOverPlainHTTPFailsStartup(t *testing.T) {
+	cfg := load(t, "backends:\n  - {name: a, type: openai, url: 'https://a.example/v1', api_key_env: K}\n", map[string]string{"K": "k-0123456789"})
+	cfg.Backends[0].URL = "http://remote.example/v1"
+	_, err := New(context.Background(), cfg, Options{})
+	if err == nil || !strings.Contains(err.Error(), "plain http") || strings.Contains(err.Error(), "k-0123456789") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestStreamUsageSettingReachesTheBackend(t *testing.T) {
+	var raw []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		raw = append(raw, string(b))
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		yaml string
+		env  map[string]string
+		want bool
+	}{
+		{"{name: a, type: openai, url: '" + srv.URL + "'}", nil, true},
+		{"{name: a, type: openai, url: '" + srv.URL + "', stream_usage: off}", nil, false},
+		{"{name: a, type: openai, url: '" + srv.URL + "'}", map[string]string{"CONTEXT_USAGE": "off"}, false},
+		{"{name: a, type: openai, url: '" + srv.URL + "', stream_usage: on}", map[string]string{"CONTEXT_USAGE": "off"}, true},
+	} {
+		raw = nil
+		r := build(t, load(t, "backends:\n  - "+tc.yaml+"\n", tc.env))
+		for range r.Default().Backend.ChatStream(context.Background(), "m", nil) {
+		}
+		if len(raw) != 1 || strings.Contains(raw[0], "include_usage") != tc.want {
+			t.Fatalf("%s %v: sent %v", tc.yaml, tc.env, raw)
+		}
 	}
 }

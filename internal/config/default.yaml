@@ -29,12 +29,13 @@ dmr:
 # it. A key is never written here: name the variable or the file that holds
 # it. A field that looks like an inline key is refused.
 #
-# Only type dmr works in this release; llamacpp, openai and auto are
-# reserved and are refused with "not supported yet".
+# Types: dmr, and openai (any server with the OpenAI-style /models and
+# /chat/completions routes, chat and model list only). llamacpp and auto
+# are reserved and are refused with "not supported yet".
 #
 # backends:
 #   - name: local-dmr          # unique; DEFAULT_BACKEND refers to it
-#     type: dmr                # dmr (llamacpp, openai, auto: later)
+#     type: dmr
 #     url: http://host.docker.internal:12434
 #     default: true            # exactly one, or the only entry
 #     manage_lifecycle: true   # may unload models when the last session
@@ -43,9 +44,22 @@ dmr:
 #                              # apply; default false for a listed backend
 #     request_timeout: 60s     # default: the shipped dmr.request_timeout
 #     warm_timeout: 10m
-#     # For types that take a key (not dmr). Set one, never both:
-#     # api_key_env: BACKEND_API_KEY
-#     # api_key_file: /run/secrets/backend_key
+#
+#   - name: hosted
+#     type: openai
+#     url: https://api.example.com/v1   # the API base, usually ending in /v1
+#     api_key_env: BACKEND_API_KEY      # or api_key_file: /run/secrets/key
+#     stream_usage: auto       # auto | on | off: ask for token counts
+#     context_window: 131072   # gauge limit, since the API cannot report it
+#     # tls:
+#     #   ca_file: /config/extra-ca.pem   # extra CA, https only
+#     #   insecure_skip_verify: false     # not advised
+#     # allow_insecure_key: false  # allow the key over http to a host that
+#     #                            # is not loopback; refused by default
+#
+# A key goes over https, or over http to localhost only. Redirects to
+# another host are never followed, and no redirect is followed when a key is
+# set.
 #
 # With backends set, dmr.* is legacy and ignored. DMR_BASE_URL,
 # DMR_REQUEST_TIMEOUT and DMR_WARM_TIMEOUT then override the default

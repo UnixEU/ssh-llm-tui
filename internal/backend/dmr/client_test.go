@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
 )
 
 func TestListModels(t *testing.T) {
@@ -275,7 +276,7 @@ func TestChatStreamErrorStatus(t *testing.T) {
 func TestChatStreamReasoningToleratesOddJSON(t *testing.T) {
 	var sentModel string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body chatRequest
+		var body httpx.ChatRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
@@ -409,14 +410,14 @@ func TestChatStreamTimingsOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(b), "stream_options") {
-			t.Errorf("NoUsage still sent stream_options: %s", b)
+			t.Errorf("UsageOff still sent stream_options: %s", b)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"content\":\"x\"}}],\"timings\":{\"prompt_n\":10,\"cache_n\":5,\"predicted_n\":3,\"predicted_per_second\":9}}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer srv.Close()
-	c, err := New(Options{BaseURL: srv.URL, NoUsage: true})
+	c, err := New(Options{BaseURL: srv.URL, StreamUsage: httpx.UsageOff})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,5 +436,43 @@ func TestContextError(t *testing.T) {
 	err := &backend.HTTPError{Op: "chat", Status: 400, Body: `{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}`}
 	if !backend.ContextError(err) || backend.ContextError(errors.New("boom")) || backend.ContextError(nil) {
 		t.Fatal("ContextError")
+	}
+}
+
+func TestSharedClientSetsUserAgentAndRefusesCrossHostRedirects(t *testing.T) {
+	var ua string
+	var hit bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ua = r.Header.Get("User-Agent")
+		if r.URL.Path == "/engines/v1/models" && r.URL.Query().Get("go") == "" {
+			http.Redirect(w, r, other.URL+"/x", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	_, err := testClient(t, srv.URL).ListModels(context.Background())
+	if r := backend.Diagnose(err); r.Cause != backend.CauseRedirect || hit {
+		t.Fatalf("cause %v hit %v (%v)", r.Cause, hit, err)
+	}
+	if !strings.HasPrefix(ua, "ssh-llm-tui/") {
+		t.Fatalf("user agent %q", ua)
+	}
+}
+
+func TestPathOnTheBaseURLIsIgnored(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	if _, err := testClient(t, srv.URL+"/prefix/").ListModels(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/engines/v1/models" {
+		t.Fatalf("path %q", got)
 	}
 }

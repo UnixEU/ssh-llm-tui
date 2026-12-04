@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
 	"github.com/UnixEU/ssh-llm-tui/internal/secret"
 	"gopkg.in/yaml.v3"
 )
@@ -24,7 +25,7 @@ const (
 var knownTypes = []string{TypeDMR, TypeLlamaCpp, TypeOpenAI, TypeAuto}
 
 // supportedTypes are the types this release can build.
-var supportedTypes = map[string]bool{TypeDMR: true}
+var supportedTypes = map[string]bool{TypeDMR: true, TypeOpenAI: true}
 
 // LegacyBackendName is the name of the backend built from dmr.base_url and
 // the DMR_* variables when the file has no backends list.
@@ -59,9 +60,30 @@ type Backend struct {
 	// RequestTimeout and WarmTimeout default to the dmr.* values.
 	RequestTimeout Duration `yaml:"request_timeout"`
 	WarmTimeout    Duration `yaml:"warm_timeout"`
+	// StreamUsage is auto, on or off: whether chat requests ask the server
+	// for token counts (stream_options.include_usage). Auto asks and stops
+	// asking after the server rejects the field. Default: chat.context_usage
+	// off means off, otherwise auto.
+	StreamUsage string `yaml:"stream_usage"`
+	// ContextWindow is the context size, in tokens, shown in the gauge for
+	// a backend whose API cannot report it. openai only. 0 means unknown.
+	ContextWindow int `yaml:"context_window"`
+	// TLS sets how an https URL is verified.
+	TLS BackendTLS `yaml:"tls"`
+	// AllowInsecureKey lets the API key go over plain http to a host that
+	// is not loopback. Off by default; the key is then refused at startup.
+	AllowInsecureKey bool `yaml:"allow_insecure_key"`
 
 	// APIKey is read from APIKeyEnv or APIKeyFile by Load. It prints as ***.
 	APIKey secret.Secret `yaml:"-"`
+}
+
+// BackendTLS is the TLS section of a backend.
+type BackendTLS struct {
+	// CAFile is a PEM bundle trusted in addition to the system roots.
+	CAFile string `yaml:"ca_file"`
+	// InsecureSkipVerify turns certificate checks off. Not advised.
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
 }
 
 // Manages reports whether this app may unload models on the server.
@@ -84,6 +106,8 @@ var backendFields = map[string]bool{
 	"api_key_env": true, "api_key_file": true,
 	"manage_lifecycle": true, "local_resources": true,
 	"request_timeout": true, "warm_timeout": true,
+	"stream_usage": true, "context_window": true, "tls": true,
+	"allow_insecure_key": true,
 }
 
 // inlineKeyFields are field names an admin might use to write a key into
@@ -247,6 +271,9 @@ func (c *Config) checkBackends(can map[string]bool, listed bool) error {
 		if b.Type == TypeDMR && (b.APIKeyEnv != "" || b.APIKeyFile != "") {
 			return fmt.Errorf("%s: type dmr does not send an API key; remove api_key_env and api_key_file", where)
 		}
+		if err := c.checkBackendOptions(b, where); err != nil {
+			return err
+		}
 		if !can[b.Type] {
 			return fmt.Errorf("%s: type %q is not supported yet (available: %s)", where, b.Type, strings.Join(availableTypes(can), ", "))
 		}
@@ -395,3 +422,52 @@ func (b *Backend) readKey(getenv func(string) string) error {
 	b.APIKey = s
 	return nil
 }
+
+// checkBackendOptions validates the TLS, usage, window and key-transport
+// settings of one entry and records startup warnings for risky ones.
+func (c *Config) checkBackendOptions(b *Backend, where string) error {
+	b.StreamUsage = strings.ToLower(strings.TrimSpace(b.StreamUsage))
+	switch b.StreamUsage {
+	case "", "auto", "on", "off":
+	default:
+		return fmt.Errorf("%s: stream_usage %q must be auto, on or off", where, b.StreamUsage)
+	}
+	if b.ContextWindow < 0 || b.ContextWindow > maxContextWindow {
+		return fmt.Errorf("%s: context_window must be between 0 and %d", where, maxContextWindow)
+	}
+	if b.ContextWindow > 0 && b.Type != TypeOpenAI {
+		return fmt.Errorf("%s: context_window applies to type openai; type %s reports its own", where, b.Type)
+	}
+	if b.Type == TypeOpenAI {
+		if b.LocalResources != nil && *b.LocalResources {
+			return fmt.Errorf("%s: local_resources does not apply to type openai", where)
+		}
+		if b.ManageLifecycle != nil && *b.ManageLifecycle {
+			return fmt.Errorf("%s: manage_lifecycle does not apply to type openai; there is nothing to unload", where)
+		}
+	}
+	b.TLS.CAFile = strings.TrimSpace(b.TLS.CAFile)
+	u, _ := url.Parse(b.URL) // checked by the caller
+	https := u != nil && u.Scheme == "https"
+	if !https && (b.TLS.CAFile != "" || b.TLS.InsecureSkipVerify) {
+		return fmt.Errorf("%s: tls settings need an https url", where)
+	}
+	if b.TLS.CAFile != "" {
+		if _, err := httpx.LoadCAPool(b.TLS.CAFile); err != nil {
+			return fmt.Errorf("%s: tls: %w", where, err)
+		}
+	}
+	if b.TLS.InsecureSkipVerify {
+		c.Warnings = append(c.Warnings, fmt.Sprintf("backend %q: tls.insecure_skip_verify is on; the server's certificate is not checked", b.Name))
+	}
+	if (b.APIKeyEnv != "" || b.APIKeyFile != "") && u != nil && u.Scheme == "http" && !httpx.IsLoopback(u.Hostname()) {
+		if !b.AllowInsecureKey {
+			return fmt.Errorf("%s: the API key would be sent over plain http to %s; use an https url, or set allow_insecure_key: true", where, u.Host)
+		}
+		c.Warnings = append(c.Warnings, fmt.Sprintf("backend %q: the API key is sent over plain http (allow_insecure_key)", b.Name))
+	}
+	return nil
+}
+
+// maxContextWindow bounds context_window to something a model could have.
+const maxContextWindow = 1 << 24

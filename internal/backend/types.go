@@ -159,6 +159,8 @@ type HTTPError struct {
 	Path   string
 	Status int
 	Body   string
+	// RetryAfter is the Retry-After header of a 429 or 503, as sent.
+	RetryAfter string
 }
 
 func (e *HTTPError) Error() string {

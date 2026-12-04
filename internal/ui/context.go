@@ -71,6 +71,11 @@ func (m *Model) ctxLimit() (int, string) {
 	}
 	for _, mod := range m.models {
 		if mod.ID == m.modelID && mod.ContextWindow > 0 {
+			if m.backend != nil && !backend.Has(m.backend, backend.CapLoad) {
+				// The model is already loaded and the number is the
+				// backend's own, or the admin's.
+				return mod.ContextWindow, "set for this backend"
+			}
 			return mod.ContextWindow, "model maximum, the backend may load less"
 		}
 	}

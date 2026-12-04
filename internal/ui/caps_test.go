@@ -293,3 +293,47 @@ func TestBackendLabelAndURL(t *testing.T) {
 		t.Fatalf("url %q", got)
 	}
 }
+
+// A backend with only chat and the model list, such as an OpenAI-style
+// server, goes from the model list straight to chat with nothing to load,
+// configure, pull or unload, and shows neither host figures nor the setup
+// keys.
+func TestChatAndListOnlyBackendFlow(t *testing.T) {
+	m, fb := capsModel(t, 0)
+	m.screen = screenModels
+	m.models = []backend.Model{{ID: "gpt-x", ContextWindow: 65536}}
+	m.list.SetItems(modelItems(m.backend, m.models))
+
+	if m.configures() || m.fitOn() || m.localResources() || m.canUnload() || m.hubReady() {
+		t.Fatal("a chat-and-list backend offers more than chat")
+	}
+	// Selecting loads nothing: the warm step is a no-op that lands in chat.
+	_, cmd := m.selectModel()
+	msg, ok := runCmd(t, cmd).(warmMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("msg %+v", msg)
+	}
+	m.Update(msg)
+	if m.screen != screenChat || m.modelID != "gpt-x" {
+		t.Fatalf("screen %v model %q", m.screen, m.modelID)
+	}
+	if n, src := m.ctxLimit(); n != 65536 || src != "set for this backend" {
+		t.Fatalf("limit %d %q", n, src)
+	}
+	labels := strings.Join(m.helpLabels(false), " | ")
+	for _, banned := range []string{"ctrl+o"} {
+		if strings.Contains(labels, banned) {
+			t.Fatalf("help offers %q: %s", banned, labels)
+		}
+	}
+	rows := m.statusData()
+	if len(rows) != 1 || rows[0].cells[colMem].text != "remote backend" {
+		t.Fatalf("status %+v", rows)
+	}
+	for _, c := range fb.called() {
+		switch c {
+		case "warm", "unload", "configure", "configs", "running", "pull":
+			t.Fatalf("the UI called %q", c)
+		}
+	}
+}

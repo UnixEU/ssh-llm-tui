@@ -26,11 +26,9 @@
 package dmr
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +38,7 @@ import (
 	"time"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
 )
 
 const (
@@ -53,11 +52,9 @@ const (
 
 // Client is a DMR HTTP client. It is safe for concurrent use.
 type Client struct {
-	baseURL        string
-	http           *http.Client
+	hx             *httpx.Client
 	requestTimeout time.Duration
 	warmTimeout    time.Duration
-	noUsage        bool
 }
 
 // Options configures a Client.
@@ -66,39 +63,38 @@ type Options struct {
 	HTTP           *http.Client
 	RequestTimeout time.Duration
 	WarmTimeout    time.Duration
-	// NoUsage leaves stream_options out of chat requests, for backends
-	// that reject the field.
-	NoUsage bool
+	// StreamUsage is the include_usage policy; the zero value is auto.
+	StreamUsage httpx.UsageMode
+	// CAFile and InsecureSkipVerify are the TLS settings for an https URL.
+	CAFile             string
+	InsecureSkipVerify bool
 }
 
-// New returns a client. baseURL is the DMR origin, without a path prefix.
+// New returns a client. BaseURL is the DMR origin, without a path prefix; a
+// path on it is ignored.
 func New(opts Options) (*Client, error) {
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	u, err := url.Parse(base)
+	u, err := url.Parse(strings.TrimSpace(opts.BaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("dmr base url: %w", err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("dmr base url %q must be an absolute http(s) URL", opts.BaseURL)
 	}
-	hc := opts.HTTP
-	if hc == nil {
-		hc = &http.Client{
-			Transport: &http.Transport{
-				Proxy:               http.ProxyFromEnvironment,
-				DisableCompression:  true,
-				IdleConnTimeout:     90 * time.Second,
-				TLSHandshakeTimeout: 10 * time.Second,
-				ForceAttemptHTTP2:   false,
-			},
-		}
+	hx, err := httpx.New(httpx.Options{
+		BaseURL:            u.Scheme + "://" + u.Host,
+		HTTP:               opts.HTTP,
+		StreamUsage:        opts.StreamUsage,
+		CAFile:             opts.CAFile,
+		InsecureSkipVerify: opts.InsecureSkipVerify,
+		UserAgent:          userAgent,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("dmr: %w", err)
 	}
 	return &Client{
-		baseURL:        base,
-		http:           hc,
+		hx:             hx,
 		requestTimeout: opts.RequestTimeout,
 		warmTimeout:    opts.WarmTimeout,
-		noUsage:        opts.NoUsage,
 	}, nil
 }
 
@@ -146,11 +142,11 @@ func (c *Client) ListModels(ctx context.Context) ([]backend.Model, error) {
 	ctx, cancel := c.withTimeout(ctx, c.requestTimeout)
 	defer cancel()
 
-	req, err := c.newRequest(ctx, http.MethodGet, pathModels, nil)
+	req, err := c.hx.NewRequest(ctx, http.MethodGet, pathModels, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.hx.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("list models: %w", err)
 	}
@@ -194,21 +190,21 @@ func (c *Client) Warm(ctx context.Context, model string) error {
 	ctx, cancel := c.withTimeout(ctx, c.warmTimeout)
 	defer cancel()
 
-	body, err := json.Marshal(chatRequest{
+	body, err := json.Marshal(httpx.ChatRequest{
 		Model:    model,
 		Messages: []backend.Message{},
 	})
 	if err != nil {
 		return err
 	}
-	req, err := c.newRequest(ctx, http.MethodPost, pathChat, bytes.NewReader(body))
+	req, err := c.hx.NewRequest(ctx, http.MethodPost, pathChat, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(preloadHeader, "true")
 
-	resp, err := c.http.Do(req)
+	resp, err := c.hx.Do(req)
 	if err != nil {
 		return fmt.Errorf("warm %s: %w", model, err)
 	}
@@ -227,13 +223,13 @@ func (c *Client) UnloadAll(ctx context.Context) (int, error) {
 	defer cancel()
 
 	body := []byte(`{"all":true}`)
-	req, err := c.newRequest(ctx, http.MethodPost, pathUnload, bytes.NewReader(body))
+	req, err := c.hx.NewRequest(ctx, http.MethodPost, pathUnload, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := c.hx.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("unload: %w", err)
 	}
@@ -259,188 +255,11 @@ func (c *Client) UnloadAll(ctx context.Context) (int, error) {
 // or Err, then the channel is closed. The call itself does not block on the
 // network. Cancelling ctx stops the stream.
 func (c *Client) ChatStream(ctx context.Context, model string, messages []backend.Message) <-chan backend.StreamEvent {
-	out := make(chan backend.StreamEvent)
-	go func() {
-		defer close(out)
-		c.stream(ctx, model, messages, out)
-	}()
-	return out
-}
-
-func (c *Client) stream(ctx context.Context, model string, messages []backend.Message, out chan<- backend.StreamEvent) {
-	creq := chatRequest{
-		Model:    model,
-		Messages: messages,
-		Stream:   true,
-	}
-	if !c.noUsage {
-		creq.StreamOptions = &streamOptions{IncludeUsage: true}
-	}
-	body, err := json.Marshal(creq)
-	if err != nil {
-		send(ctx, out, backend.StreamEvent{Err: err})
-		return
-	}
-	req, err := c.newRequest(ctx, http.MethodPost, pathChat, bytes.NewReader(body))
-	if err != nil {
-		send(ctx, out, backend.StreamEvent{Err: err})
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: %w", err)})
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		send(ctx, out, backend.StreamEvent{Err: &backend.HTTPError{Op: "chat", Path: pathChat, Status: resp.StatusCode, Body: backend.ErrorBody(b)}})
-		return
-	}
-
-	reader := bufio.NewReader(resp.Body)
-	peek, err := reader.Peek(1)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			send(ctx, out, backend.StreamEvent{Done: true})
-			return
-		}
-		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
-		return
-	}
-	if peek[0] == '{' {
-		raw, err := io.ReadAll(io.LimitReader(reader, 8<<20))
-		if err != nil {
-			send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: read: %w", err)})
-			return
-		}
-		ev, err := eventFromJSON(raw)
-		if err != nil {
-			send(ctx, out, backend.StreamEvent{Err: err})
-			return
-		}
-		if ev.Content != "" || ev.Reasoning != "" || ev.Usage != nil {
-			if !send(ctx, out, ev) {
-				return
-			}
-		}
-		send(ctx, out, backend.StreamEvent{Done: true})
-		return
-	}
-
-	sc := bufio.NewScanner(reader)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if ctx.Err() != nil {
-			send(ctx, out, backend.StreamEvent{Err: ctx.Err()})
-			return
-		}
-		line := strings.TrimRight(sc.Text(), "\r")
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			send(ctx, out, backend.StreamEvent{Done: true})
-			return
-		}
-		ev, err := eventFromJSON([]byte(data))
-		if err != nil {
-			send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: decode chunk: %w", err)})
-			return
-		}
-		if ev.Err != nil {
-			send(ctx, out, ev)
-			return
-		}
-		if ev.Content == "" && ev.Reasoning == "" && ev.Usage == nil {
-			continue
-		}
-		if !send(ctx, out, ev) {
-			return
-		}
-	}
-	if err := sc.Err(); err != nil {
-		send(ctx, out, backend.StreamEvent{Err: fmt.Errorf("chat: stream: %w", err)})
-		return
-	}
-	send(ctx, out, backend.StreamEvent{Done: true})
-}
-
-func eventFromJSON(raw []byte) (backend.StreamEvent, error) {
-	var chunk streamChunk
-	if err := json.Unmarshal(raw, &chunk); err != nil {
-		return backend.StreamEvent{}, err
-	}
-	if chunk.Error != nil && chunk.Error.Message != "" {
-		return backend.StreamEvent{Err: errors.New(chunk.Error.Message)}, nil
-	}
-	ev := backend.StreamEvent{Usage: chunk.usage()}
-	if len(chunk.Choices) > 0 {
-		delta := chunk.Choices[0].Delta
-		msg := chunk.Choices[0].Message
-		ev.Content = firstText(string(delta.Content), string(msg.Content))
-		// gpt-oss (and some llama.cpp builds) stream chain-of-thought in
-		// reasoning or reasoning_content. Either may be null, a string, or
-		// some other JSON type. Non-strings are ignored so a chunk cannot
-		// abort the reply.
-		ev.Reasoning = firstText(
-			string(delta.Reasoning),
-			string(delta.ReasoningContent),
-			string(msg.Reasoning),
-			string(msg.ReasoningContent),
-		)
-	}
-	return ev, nil
-}
-
-func firstText(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func send(ctx context.Context, out chan<- backend.StreamEvent, ev backend.StreamEvent) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case out <- ev:
-		return true
-	}
-}
-
-func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
-	u, err := url.Parse(c.baseURL)
-	if err != nil {
-		return nil, err
-	}
-	ref := &url.URL{Path: path}
-	req, err := http.NewRequestWithContext(ctx, method, u.ResolveReference(ref).String(), body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent)
-	return req, nil
+	return c.hx.ChatStream(ctx, pathChat, model, messages)
 }
 
 func (c *Client) withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if d <= 0 {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(ctx, d)
+	return httpx.WithTimeout(ctx, d)
 }
 
 type openAIList struct {
@@ -480,97 +299,6 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-type chatRequest struct {
-	Model         string            `json:"model"`
-	Messages      []backend.Message `json:"messages"`
-	Stream        bool              `json:"stream,omitempty"`
-	StreamOptions *streamOptions    `json:"stream_options,omitempty"`
-}
-
-type streamOptions struct {
-	IncludeUsage bool `json:"include_usage"`
-}
-
 type unloadResponse struct {
 	UnloadedRunners int `json:"unloaded_runners"`
-}
-
-// looseString decodes a JSON string. Null and non-strings become empty
-// instead of failing the decode, so an odd delta cannot break the stream.
-type looseString string
-
-func (s *looseString) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || string(b) == "null" {
-		return nil
-	}
-	if b[0] != '"' {
-		return nil
-	}
-	var v string
-	if err := json.Unmarshal(b, &v); err != nil {
-		return nil
-	}
-	*s = looseString(v)
-	return nil
-}
-
-type streamChunk struct {
-	Choices []struct {
-		Delta struct {
-			Content          looseString `json:"content"`
-			Reasoning        looseString `json:"reasoning"`
-			ReasoningContent looseString `json:"reasoning_content"`
-		} `json:"delta"`
-		Message struct {
-			Content          looseString `json:"content"`
-			Reasoning        looseString `json:"reasoning"`
-			ReasoningContent looseString `json:"reasoning_content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-	Usage *struct {
-		PromptTokens        int `json:"prompt_tokens"`
-		CompletionTokens    int `json:"completion_tokens"`
-		PromptTokensDetails *struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-	} `json:"usage"`
-	// Timings is llama.cpp's own report on the last chunk.
-	Timings *struct {
-		PromptN            int     `json:"prompt_n"`
-		CacheN             int     `json:"cache_n"`
-		PredictedN         int     `json:"predicted_n"`
-		PredictedPerSecond float64 `json:"predicted_per_second"`
-	} `json:"timings"`
-}
-
-// usage merges usage and timings. Usage wins for the counts; timings fill
-// in when usage is missing and always give the speed.
-func (c streamChunk) usage() *backend.Usage {
-	if c.Usage == nil && c.Timings == nil {
-		return nil
-	}
-	var u backend.Usage
-	if c.Usage != nil {
-		u.PromptTokens = c.Usage.PromptTokens
-		u.CompletionTokens = c.Usage.CompletionTokens
-		if c.Usage.PromptTokensDetails != nil {
-			u.CachedTokens = c.Usage.PromptTokensDetails.CachedTokens
-		}
-	}
-	if t := c.Timings; t != nil {
-		if c.Usage == nil {
-			u.PromptTokens = t.PromptN + t.CacheN
-			u.CompletionTokens = t.PredictedN
-			u.CachedTokens = t.CacheN
-		}
-		u.TokensPerSecond = t.PredictedPerSecond
-	}
-	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
-		return nil
-	}
-	return &u
 }
