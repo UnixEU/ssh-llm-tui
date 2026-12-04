@@ -339,3 +339,26 @@ func TestStatusBlockSameOnEveryScreen(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusRowsAMD(t *testing.T) {
+	r := lipgloss.NewRenderer(io.Discard)
+	th := config.GPU{TempWarn: 50, TempHot: 60, TempCrit: 70, PowerWarn: 50, PowerHot: 75, PowerCrit: 150, MemWarn: 40, MemHot: 60, MemCrit: 90}
+	g := gpuinfo.GPU{Index: 0, Vendor: gpuinfo.VendorAMD, Name: "AMD Radeon RX 7900 XTX", MemUsedMiB: 261, MemTotalMiB: 24560, UtilPct: 2, UtilKnown: true, TempC: 23, TempKnown: true, PowerW: 11, PowerKnown: true}
+	lines := renderStatus(r, statusRows([]gpuinfo.GPU{g}, nil, "", th), 200, 4)
+	if len(lines) != 1 {
+		t.Fatalf("rows %q", lines)
+	}
+	for _, want := range []string{"GPU0", "Radeon RX 7900 XTX", "0.3/24.0 GiB", "2%", "23°C", "11W"} {
+		if !strings.Contains(lines[0], want) {
+			t.Fatalf("row %q lacks %q", lines[0], want)
+		}
+	}
+	if strings.Contains(lines[0], "AMD ") || strings.Contains(lines[0], "shared") {
+		t.Fatalf("row %q", lines[0])
+	}
+	g.Shared = true
+	lines = renderStatus(r, statusRows([]gpuinfo.GPU{g}, nil, "", th), 200, 4)
+	if !strings.Contains(lines[0], "shared Radeon") {
+		t.Fatalf("row %q", lines[0])
+	}
+}

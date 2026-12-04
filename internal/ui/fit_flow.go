@@ -18,6 +18,11 @@ const mibBytes = int64(1) << 20
 
 // fitState is the model setup flow: probe → context → target → check → load.
 type fitState struct {
+	// noGPU says why no GPU memory could be read ("" when it could, or
+	// when the backend is remote).
+	noGPU string
+	// prefix is the llama.cpp device-name prefix for per-GPU targets.
+	prefix  string
 	model   string
 	info    fit.ModelInfo
 	infoErr error
@@ -133,6 +138,11 @@ func (m *Model) onProbe(msg probeMsg) (tea.Model, tea.Cmd) {
 	f.info, f.infoErr = msg.info, msg.infoErr
 	f.usedMiB = map[int]int{}
 	f.gpus = nil
+	f.noGPU = ""
+	f.prefix = m.devicePrefix(msg.snap)
+	if !msg.snap.OK && !msg.snap.Disabled {
+		f.noGPU = msg.snap.Detail
+	}
 	if msg.snap.OK {
 		for _, g := range msg.snap.GPUs {
 			f.gpus = append(f.gpus, fit.Device{
@@ -140,6 +150,7 @@ func (m *Model) onProbe(msg probeMsg) (tea.Model, tea.Cmd) {
 				Name:       g.Name,
 				FreeBytes:  int64(g.MemFreeMiB) * mibBytes,
 				TotalBytes: int64(g.MemTotalMiB) * mibBytes,
+				Shared:     g.Shared,
 			})
 			f.usedMiB[g.Index] = g.MemUsedMiB
 		}
@@ -169,7 +180,7 @@ func (m *Model) onProbe(msg probeMsg) (tea.Model, tea.Cmd) {
 	f.targets = []fit.Target{{Kind: fit.TargetAuto}}
 	if len(f.gpus) > 1 {
 		for _, g := range f.gpus {
-			f.targets = append(f.targets, fit.Target{Kind: fit.TargetGPU, GPU: g.Index})
+			f.targets = append(f.targets, fit.Target{Kind: fit.TargetGPU, GPU: g.Index, Prefix: f.prefix})
 		}
 	}
 	if m.cfg.CPUAllowed() {
@@ -216,7 +227,7 @@ func (m *Model) reclaimRunning() int64 {
 		return 0
 	case len(device) == 2:
 		for i, g := range f.gpus {
-			if "CUDA"+strconv.Itoa(g.Index) == device[1] {
+			if f.deviceName(g.Index) == device[1] {
 				on = append(on, i)
 			}
 		}
@@ -312,7 +323,28 @@ func (m *Model) checkAt(ctx int, t fit.Target) fit.Result {
 	if !ok {
 		return fit.Result{Target: t, Verdict: fit.Unknown, Reason: m.unknownReason()}
 	}
-	return fit.Check(est, t, m.fit.gpus, m.fit.ram, m.margins())
+	res := fit.Check(est, t, m.fit.gpus, m.fit.ram, m.margins())
+	if res.Verdict == fit.Unknown && t.Kind == fit.TargetAuto && len(m.fit.gpus) == 0 && m.fit.noGPU != "" {
+		res.Reason = m.fit.noGPU
+	}
+	return res
+}
+
+// devicePrefix is the llama.cpp device-name prefix for per-GPU targets:
+// GPU_DEVICE_PREFIX when set, else CUDA for NVIDIA and ROCm for AMD.
+func (m *Model) devicePrefix(snap gpuinfo.Snapshot) string {
+	if p := m.cfg.GPU.DevicePrefix; p != "" {
+		return p
+	}
+	if snap.Vendor == gpuinfo.VendorAMD {
+		return "ROCm"
+	}
+	return "CUDA"
+}
+
+// deviceName is the llama.cpp name of a GPU, e.g. CUDA0 or ROCm1.
+func (f *fitState) deviceName(index int) string {
+	return fit.Target{Kind: fit.TargetGPU, GPU: index, Prefix: f.prefix}.RuntimeFlags()[1]
 }
 
 func (m *Model) unknownReason() string {

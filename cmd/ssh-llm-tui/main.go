@@ -77,7 +77,15 @@ func run() error {
 	workspaces := edits.NewManager()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	gpus := gpuinfo.NewPoller(cfg.GPU.Mode, cfg.GPU.SMIPath, cfg.GPU.Interval.Duration())
+	gpus := gpuinfo.New(gpuinfo.Options{
+		Mode:       cfg.GPU.Mode,
+		Interval:   cfg.GPU.Interval.Duration(),
+		NvidiaSMI:  cfg.GPU.SMIPath,
+		AMDSMI:     cfg.GPU.AMDSMIPath,
+		ROCmSMI:    cfg.GPU.ROCmSMIPath,
+		AMDUnified: cfg.GPU.AMDUnified,
+		Logf:       logger.Printf,
+	})
 	go gpus.Start(ctx)
 	var sys *sysstat.Poller
 	if cfg.SysStatsOn() {

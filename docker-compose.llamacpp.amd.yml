@@ -65,6 +65,19 @@ services:
       - "${VIDEO_GID:?set VIDEO_GID to the host video group id}"
       - "${RENDER_GID:?set RENDER_GID to the host render group id}"
     environment:
+      # GPU memory for the panel and the memory check. Sources, in order:
+      # nvidia-smi, amd-smi, rocm-smi, then the amdgpu files under /sys. The
+      # stock image has none of the AMD tools, so it reads /sys (visible in
+      # the container by default; do not hide it). To use amd-smi or
+      # rocm-smi, run them from an image that has them, or set AMD_SMI /
+      # ROCM_SMI to their path.
+      # GPU_AMD_UNIFIED: auto counts VRAM + GTT for an APU and VRAM only for
+      # a discrete card; on counts both for every AMD GPU; off counts VRAM
+      # only. See README "AMD GPUs".
+      # GPU_AMD_UNIFIED: auto
+      # Name used in --device for a single-GPU target: ROCm for a ROCm
+      # runner (the default for AMD), Vulkan for a Vulkan runner.
+      # GPU_DEVICE_PREFIX: ROCm
       GPU_STATS: auto
       GPU_POLL_INTERVAL: 2s
       # Host CPU usage and RAM above the GPU rows.

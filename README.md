@@ -111,7 +111,15 @@ docker compose -f docker-compose.amd.yml build
 docker compose -f docker-compose.amd.yml up -d
 ```
 
-The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` only. On AMD the GPU row shows `n/a` and chat still works. The memory check then uses earlier measured usage, or asks before loading a model of unknown size. Host CPU and RAM in the status block still appear.
+The GPU panel and the live memory figures in the memory check read AMD GPUs from the first of these that works: `amd-smi` (`--json`), `rocm-smi` (`--json`), then the amdgpu driver's own files under `/sys/class/drm/card*/device` (`mem_info_vram_*`, `mem_info_gtt_*`, `gpu_busy_percent`, `hwmon`). The panel shows the name, VRAM used/total, load, temperature and power, as it does for NVIDIA.
+
+- **What a stock container has.** The NVIDIA container toolkit injects `nvidia-smi` into a container; there is no AMD equivalent, and the runtime image has no Python or ROCm, so `amd-smi` and `rocm-smi` (Python tools) are not in it. The sysfs source needs nothing: `/sys` is visible in a container by default, and the `mem_info_*` files are world-readable. So with the shipped compose files, AMD GPUs are read from `/sys`. `AMD_SMI` and `ROCM_SMI` set the tool paths for an image that does have them.
+- **Discrete cards** count VRAM only. A ROCm or Vulkan build keeps weights and KV cache in dedicated VRAM, and does not use the GTT pool for them.
+- **APUs and other shared-memory GPUs** count VRAM + GTT, and are labelled `shared` in the panel and the context screen. An APU has a small carve-out of system RAM as VRAM and a much larger GTT pool, the system memory the GPU can address (about half of RAM by default; `amdgpu.gttsize` and `ttm.pages_limit` change it). llama.cpp's Vulkan backend sums both for an integrated GPU. A ROCm build sometimes sees only the carve-out, and then the figure is too optimistic: set `GPU_AMD_UNIFIED=off`. An APU is recognised by memory type when amd-smi reports one (DDR, LPDDR), else by a VRAM carve-out of 4 GiB or less beside a GTT pool at least twice its size. `GPU_AMD_UNIFIED=on` treats every AMD GPU as shared.
+- **Several AMD GPUs.** Auto adds up the free memory of every card, and a second card gives a per-GPU target for each, as with NVIDIA.
+- **`--device` names.** A single-GPU target sends `--device ROCm<n>` for AMD (`CUDA<n>` for NVIDIA). A Vulkan runner names devices `Vulkan<n>`: set `GPU_DEVICE_PREFIX=Vulkan`. GPU numbers follow amd-smi, or the order of the cards in `/sys`; llama.cpp numbers them in its own order, which normally matches.
+- **When no source works,** the panel shows `GPU n/a`, and the context screen says `no GPU memory source found` with what it tried, instead of unknown sizes without a reason. The first reading and every change of source are also written to the log.
+- `amd-smi` and `rocm-smi` start a Python process per sample, so `GPU_POLL_INTERVAL` costs more with them than with sysfs.
 
 ## Backends
 
@@ -283,10 +291,14 @@ Settings ending in `_BYTES` accept plain bytes (`10485760`) or a size with a bin
 | `VISION_MODELS` | empty | comma-separated globs that force an image attempt |
 | `NON_VISION_MODELS` | empty | comma-separated globs that skip images |
 | `GPU_STATS` | `auto` | `auto` or `off` |
-| `GPU_POLL_INTERVAL` | `2s` | nvidia-smi poll, also the CPU/RAM sample interval |
+| `GPU_POLL_INTERVAL` | `2s` | GPU poll, also the CPU/RAM sample interval |
 | `SYS_STATS` | `on` | host CPU usage and RAM in the status block. `off` hides them |
 | `STATUS_ROWS` | `4` | lines of the top-right status block (1–16); more GPUs show as `+N more GPUs` |
 | `NVIDIA_SMI` | `nvidia-smi` | path to the binary |
+| `AMD_SMI` | `amd-smi` | path to the AMD tool, tried when `nvidia-smi` is missing |
+| `ROCM_SMI` | `rocm-smi` | path to the fallback AMD tool; sysfs is the last source |
+| `GPU_AMD_UNIFIED` | `auto` | `auto`, `on` or `off`: count an AMD GPU's GTT pool as GPU memory. See AMD GPUs |
+| `GPU_DEVICE_PREFIX` | empty | llama.cpp device-name prefix for a single-GPU target (letters only). Empty is `CUDA` for NVIDIA and `ROCm` for AMD; `Vulkan` for a Vulkan runner |
 | `GPU_TEMP_WARN`, `GPU_TEMP_HOT`, `GPU_TEMP_CRIT` | `40`, `60`, `70` | °C colour bands |
 | `GPU_POWER_WARN`, `GPU_POWER_HOT`, `GPU_POWER_CRIT` | `25`, `100`, `200` | watt colour bands |
 | `GPU_MEM_WARN`, `GPU_MEM_HOT`, `GPU_MEM_CRIT` | `40`, `60`, `90` | VRAM percent colour bands |
@@ -570,7 +582,7 @@ Small models follow the format less reliably, and larger edits need context: rai
 
 ## GPU panel
 
-Every screen keeps a status block in the top-right. One poller serves every session (`GPU_POLL_INTERVAL`, default 2s). `GPU_STATS=off` hides the GPU rows. If `nvidia-smi` is missing, the GPU row says `n/a` and chat still works. The poller does not read `rocm-smi` or `amd-smi`, so AMD hosts see `n/a` as well.
+Every screen keeps a status block in the top-right. One poller serves every session (`GPU_POLL_INTERVAL`, default 2s). `GPU_STATS=off` hides the GPU rows. If no GPU source works (`nvidia-smi`, `amd-smi`, `rocm-smi`, amdgpu sysfs), the GPU row says `n/a` and chat still works. See AMD GPUs for the AMD sources.
 
 The block is a small table, right-aligned as a whole, with the same height on every screen:
 
@@ -655,7 +667,7 @@ Every SSH session shares one GPU. Warming or unloading takes a process-wide lock
 
 ## Memory check
 
-Before a model loads, the app estimates how much memory it needs and compares that with what is free right now (`nvidia-smi` `memory.free` per GPU, `MemAvailable` for the CPU target). On AMD, `nvidia-smi` is absent, so there are no live VRAM figures; the check uses earlier measured usage, or asks before loading a model of unknown size.
+Before a model loads, the app estimates how much memory it needs and compares that with what is free right now (`nvidia-smi` `memory.free` per GPU, or free VRAM from `amd-smi`, `rocm-smi` or `/sys` on AMD, and `MemAvailable` for the CPU target). On an AMD APU the figure is VRAM + GTT and is labelled `shared`. If no GPU memory source works, the screen says so.
 
 Estimate:
 
@@ -668,7 +680,7 @@ Estimate:
 Placement:
 
 - Auto spreads layers over every GPU in proportion to free memory, which is llama.cpp's default. Each GPU must fit its own share, its compute buffer and the headroom. Enough memory in total is not enough.
-- A single GPU sends `--device CUDA<n>`. CPU sends `--device none`, so nothing is offloaded.
+- A single GPU sends `--device CUDA<n>` (`ROCm<n>` for AMD, or the `GPU_DEVICE_PREFIX` you set). CPU sends `--device none`, so nothing is offloaded.
 - Changing the settings of a model that is loaded and idle makes DMR stop its runner before starting the new one. The memory that runner holds (as estimated, capped at what the GPU reports in use) counts as free for that check, so the model does not compete with itself.
 - Headroom is `max(FIT_MARGIN_MIB, FIT_MARGIN_PCT % of the device)`. Using part of it is reported as tight and still allowed. Exceeding free memory is refused.
 
@@ -742,7 +754,7 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 - Edits are exchanged as text blocks, not tool calls. A model that does not follow the format produces no proposal. `WHOLE` rewrites need the file shown in full, so a file cut by the token budget can only get `SEARCH`/`REPLACE` edits.
 - Edits and exports belong to the TUI session. Several TUI sessions with the same username share one workspace and one `downloads/` folder.
 - The app does not pull or delete models. It configures context size and placement per model, but it does not reinstall the runner (`docker model reinstall-runner --gpu`). Switching the whole runner between CUDA and CPU images needs the Docker API, so it stays a host task.
-- GPU indexes in the target picker follow `nvidia-smi`. llama.cpp names devices in CUDA order (`CUDA0`, `CUDA1`). On hosts with different GPU models the two orders can differ unless DMR runs with `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+- GPU indexes in the target picker follow `nvidia-smi` (or amd-smi, or the card order in `/sys`, on AMD). llama.cpp names devices in its own order (`CUDA0`, `CUDA1`, or `ROCm0`, `ROCm1`). On hosts with different GPU models the two orders can differ unless DMR runs with `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
 
 ## Develop
 

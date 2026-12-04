@@ -232,23 +232,36 @@ func (c Config) PublicPort() int {
 	return c.Server.Port
 }
 
-// GPU controls the nvidia-smi poller. Mode is auto or off.
+// GPU controls the GPU poller. Mode is auto or off. SMIPath is nvidia-smi;
+// AMDSMIPath and ROCmSMIPath are the AMD tools tried when it is missing,
+// with the amdgpu sysfs files as the last source.
 // Temperature and power bands are the panel colours:
 // value < warn is green, warn ≤ value < hot is yellow,
 // hot ≤ value < crit is orange, value ≥ crit is red.
 type GPU struct {
-	Mode      string   `yaml:"mode"`
-	Interval  Duration `yaml:"interval"`
-	SMIPath   string   `yaml:"smi_path"`
-	TempWarn  float64  `yaml:"temp_warn"`
-	TempHot   float64  `yaml:"temp_hot"`
-	TempCrit  float64  `yaml:"temp_crit"`
-	PowerWarn float64  `yaml:"power_warn"`
-	PowerHot  float64  `yaml:"power_hot"`
-	PowerCrit float64  `yaml:"power_crit"`
-	MemWarn   float64  `yaml:"mem_warn"`
-	MemHot    float64  `yaml:"mem_hot"`
-	MemCrit   float64  `yaml:"mem_crit"`
+	Mode     string   `yaml:"mode"`
+	Interval Duration `yaml:"interval"`
+	SMIPath  string   `yaml:"smi_path"`
+	// AMDSMIPath and ROCmSMIPath default to amd-smi and rocm-smi.
+	AMDSMIPath  string `yaml:"amd_smi_path"`
+	ROCmSMIPath string `yaml:"rocm_smi_path"`
+	// AMDUnified is auto, on or off: whether an AMD GPU's GTT pool (system
+	// RAM the GPU can address) counts as GPU memory. auto counts it for an
+	// APU only.
+	AMDUnified string `yaml:"amd_unified"`
+	// DevicePrefix is the llama.cpp device-name prefix behind a per-GPU
+	// target, e.g. CUDA, ROCm or Vulkan. Empty picks CUDA for NVIDIA and
+	// ROCm for AMD.
+	DevicePrefix string  `yaml:"device_prefix"`
+	TempWarn     float64 `yaml:"temp_warn"`
+	TempHot      float64 `yaml:"temp_hot"`
+	TempCrit     float64 `yaml:"temp_crit"`
+	PowerWarn    float64 `yaml:"power_warn"`
+	PowerHot     float64 `yaml:"power_hot"`
+	PowerCrit    float64 `yaml:"power_crit"`
+	MemWarn      float64 `yaml:"mem_warn"`
+	MemHot       float64 `yaml:"mem_hot"`
+	MemCrit      float64 `yaml:"mem_crit"`
 	// SysStats is on or off: host CPU usage and RAM next to the GPU stats.
 	// Its colours use the memory bands.
 	SysStats string `yaml:"sys_stats"`
@@ -455,6 +468,10 @@ func (c *Config) normalize() {
 	c.Uploads.Dir = strings.TrimSpace(c.Uploads.Dir)
 	c.GPU.Mode = strings.ToLower(strings.TrimSpace(c.GPU.Mode))
 	c.GPU.SMIPath = strings.TrimSpace(c.GPU.SMIPath)
+	c.GPU.AMDSMIPath = strings.TrimSpace(c.GPU.AMDSMIPath)
+	c.GPU.ROCmSMIPath = strings.TrimSpace(c.GPU.ROCmSMIPath)
+	c.GPU.AMDUnified = strings.ToLower(strings.TrimSpace(c.GPU.AMDUnified))
+	c.GPU.DevicePrefix = strings.TrimSpace(c.GPU.DevicePrefix)
 	if c.Uploads.Dir == "" {
 		c.Uploads.Dir = "/uploads"
 	}
@@ -499,6 +516,15 @@ func (c *Config) normalize() {
 	}
 	if c.GPU.SMIPath == "" {
 		c.GPU.SMIPath = "nvidia-smi"
+	}
+	if c.GPU.AMDSMIPath == "" {
+		c.GPU.AMDSMIPath = "amd-smi"
+	}
+	if c.GPU.ROCmSMIPath == "" {
+		c.GPU.ROCmSMIPath = "rocm-smi"
+	}
+	if c.GPU.AMDUnified == "" {
+		c.GPU.AMDUnified = "auto"
 	}
 	if c.GPU.TempWarn <= 0 {
 		c.GPU.TempWarn = 40
@@ -801,6 +827,10 @@ func (c *Config) applyEnv(getenv func(string) string) error {
 		c.Downloads.PublicPort = n
 	}
 	set("NVIDIA_SMI", &c.GPU.SMIPath)
+	set("AMD_SMI", &c.GPU.AMDSMIPath)
+	set("ROCM_SMI", &c.GPU.ROCmSMIPath)
+	set("GPU_AMD_UNIFIED", &c.GPU.AMDUnified)
+	set("GPU_DEVICE_PREFIX", &c.GPU.DevicePrefix)
 	if err := positiveBytesEnv(getenv, "UPLOAD_MAX_BYTES", &c.Uploads.MaxBytes); err != nil {
 		return err
 	}
@@ -1035,6 +1065,14 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("gpu.mode %q must be auto or off", c.GPU.Mode)
 	}
+	switch c.GPU.AMDUnified {
+	case "auto", "on", "off":
+	default:
+		return fmt.Errorf("gpu.amd_unified %q must be auto, on or off", c.GPU.AMDUnified)
+	}
+	if c.GPU.DevicePrefix != "" && !devicePrefixOK(c.GPU.DevicePrefix) {
+		return fmt.Errorf("gpu.device_prefix %q must be letters only, e.g. CUDA, ROCm or Vulkan", c.GPU.DevicePrefix)
+	}
 	if c.Uploads.MaxBytes <= 0 {
 		return errors.New("uploads.max_bytes must be > 0")
 	}
@@ -1094,4 +1132,15 @@ func (c Config) validate() error {
 		return fmt.Errorf("gpu memory bands must rise: warn %v hot %v crit %v", c.GPU.MemWarn, c.GPU.MemHot, c.GPU.MemCrit)
 	}
 	return nil
+}
+
+// devicePrefixOK accepts a llama.cpp backend name: letters only, since the
+// value goes into a runtime flag.
+func devicePrefixOK(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return s != ""
 }

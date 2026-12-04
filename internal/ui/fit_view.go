@@ -96,6 +96,9 @@ func (m *Model) viewContext() string {
 	if f.info.MaxContext() == 0 {
 		notes = append(notes, m.theme.muted.Render("The model's maximum context is unknown; all sizes are offered."))
 	}
+	if f.noGPU != "" && len(f.gpus) == 0 {
+		notes = append(notes, m.theme.muted.Render(f.noGPU+"."))
+	}
 	if n := m.loadedNote(); n != "" {
 		notes = append(notes, n)
 	}
@@ -150,6 +153,7 @@ func (m *Model) targetName(t fit.Target) string {
 
 func shortGPUName(name string) string {
 	name = strings.TrimPrefix(name, "NVIDIA ")
+	name = strings.TrimPrefix(name, "AMD ")
 	name = strings.TrimSuffix(name, " Generation")
 	return clipRunes(name, 18)
 }
@@ -170,7 +174,7 @@ func (m *Model) freeSummary(t fit.Target) string {
 	case fit.TargetGPU:
 		for _, g := range f.gpus {
 			if g.Index == t.GPU {
-				return fit.FormatBytes(g.FreeBytes) + " free"
+				return fit.FormatBytes(g.FreeBytes) + " free" + sharedTag(g.Shared)
 			}
 		}
 		return "not visible"
@@ -182,7 +186,20 @@ func (m *Model) freeSummary(t fit.Target) string {
 	for _, g := range f.gpus {
 		parts = append(parts, strings.TrimSuffix(fit.FormatBytes(g.FreeBytes), " GiB"))
 	}
-	return strings.Join(parts, " + ") + " GiB free"
+	shared := false
+	for _, g := range f.gpus {
+		shared = shared || g.Shared
+	}
+	return strings.Join(parts, " + ") + " GiB free" + sharedTag(shared)
+}
+
+// sharedTag marks memory that is system RAM (an APU), whose figure covers
+// VRAM plus the GTT pool.
+func sharedTag(shared bool) string {
+	if shared {
+		return " (shared)"
+	}
+	return ""
 }
 
 func (m *Model) viewFit() string {

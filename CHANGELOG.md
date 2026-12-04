@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1 (unreleased)
+
+- Fix the memory check on AMD GPUs. The poller only ran `nvidia-smi`, so on AMD no GPU memory was known and every context size read `? unknown` ("GPU memory unknown"). GPU memory now comes from `nvidia-smi`, then `amd-smi --json`, then `rocm-smi --json`, then the amdgpu driver's files under `/sys/class/drm` (VRAM and GTT sizes, load, temperature, power). The stock container has no AMD tool, so it reads `/sys`, which needs no change to the compose files. First working source wins; the log says which.
+- AMD memory counting: a discrete card counts VRAM only. An APU counts VRAM + GTT (the system memory it can address) and is labelled `shared` in the GPU panel and on the context screen. APUs are recognised by memory type (DDR, LPDDR) from amd-smi, else by a small VRAM carve-out beside a much larger GTT pool. `GPU_AMD_UNIFIED=auto|on|off` overrides this.
+- The GPU panel shows AMD GPUs with name, VRAM used/total, load, temperature and power.
+- Several AMD GPUs: Auto adds up their free memory and each gets a per-GPU target.
+- A single-GPU target now sends `--device ROCm<n>` on AMD (it always sent `CUDA<n>`, which a ROCm runner does not know). `GPU_DEVICE_PREFIX` sets another name, such as `Vulkan` for a Vulkan runner.
+- When no GPU memory source works, the context screen and the fit result say `no GPU memory source found` with what was tried, instead of unexplained unknowns.
+- New settings: `AMD_SMI`, `ROCM_SMI` (tool paths), `GPU_AMD_UNIFIED`, `GPU_DEVICE_PREFIX`; YAML `gpu.amd_smi_path`, `gpu.rocm_smi_path`, `gpu.amd_unified`, `gpu.device_prefix`. The AMD compose files document them.
+
 ## 1.5.0 (2026-12-04)
 
 - Add `docker-compose.amd.yml` for hosts with AMD GPUs. It matches `docker-compose.yml` except for the GPU device section (`/dev/kfd` and `/dev/dri`, plus the host `video` and `render` groups). Docker Model Runner still runs on the host; use `docker model install-runner --gpu rocm` (or `--gpu vulkan`). The GPU panel remains NVIDIA-only and shows `n/a` on AMD.
