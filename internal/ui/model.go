@@ -43,6 +43,7 @@ const (
 	screenCtxInfo
 	screenFiles
 	screenHub
+	screenErrDetail
 )
 
 type loadKind int
@@ -180,6 +181,9 @@ type Model struct {
 	mdByWidth     map[int]*glamour.TermRenderer
 	status        string
 	errText       string
+	errDetail     string
+	errFrom       screen
+	errTop        int
 
 	// Context gauge and the ctrl+x panel.
 	ctxDetected  int
@@ -428,6 +432,9 @@ func (m *Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if msg.String() == "esc" {
 			return m, nil
 		}
+		if msg.String() == "e" && m.hasErrDetail() {
+			return m.openErrDetail()
+		}
 		return m.openModels()
 	case screenLoading:
 		return m, nil
@@ -449,6 +456,8 @@ func (m *Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.onFilesKey(msg)
 	case screenHub:
 		return m.onHubKey(msg)
+	case screenErrDetail:
+		return m.onErrDetailKey(msg)
 	default:
 		return m, nil
 	}
@@ -469,6 +478,10 @@ func (m *Model) onModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	case "e":
+		if !filtering && m.hasErrDetail() {
+			return m.openErrDetail()
+		}
 	case "r":
 		if filtering {
 			break
@@ -619,11 +632,11 @@ func (m *Model) onModels(msg modelsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		m.models = nil
-		m.errText = oneLine(msg.err)
+		m.setErr(msg.err, errList)
 		_ = m.list.SetItems(nil)
 		return m, nil
 	}
-	m.errText = ""
+	m.clearErr()
 	m.models = msg.models
 	return m, m.list.SetItems(modelItems(msg.models))
 }
@@ -634,7 +647,7 @@ func (m *Model) onWarm(msg warmMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		m.screen = screenModels
-		m.errText = oneLine(msg.err)
+		m.setErr(msg.err, errLoad)
 		m.status = ""
 		return m, nil
 	}
@@ -646,7 +659,7 @@ func (m *Model) onWarm(msg warmMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) enterChat(model, note string) (tea.Model, tea.Cmd) {
 	m.fit = nil
-	m.errText = ""
+	m.clearErr()
 	m.status = ""
 	m.screen = screenChat
 	if model != m.modelID {
@@ -670,10 +683,10 @@ func (m *Model) onUnload(msg unloadMsg) (tea.Model, tea.Cmd) {
 	m.screen = screenModels
 	m.modelID = ""
 	if msg.err != nil {
-		m.errText = oneLine(msg.err)
+		m.setErr(msg.err, errUnload)
 		m.status = ""
 	} else {
-		m.errText = ""
+		m.clearErr()
 		m.status = "Unloaded " + plural(msg.n, "runner", "runners") + ". A runner busy in another session stays loaded until that reply finishes."
 	}
 	return m, m.startFetch()
@@ -758,7 +771,7 @@ func (m *Model) toggleThinking() {
 
 func (m *Model) openModels() (tea.Model, tea.Cmd) {
 	m.screen = screenModels
-	m.errText = ""
+	m.clearErr()
 	return m, m.startFetch()
 }
 
@@ -776,7 +789,7 @@ func (m *Model) selectModel() (tea.Model, tea.Cmd) {
 func (m *Model) startWarm(id string) (tea.Model, tea.Cmd) {
 	m.loadKind = loadWarm
 	m.screen = screenLoading
-	m.errText = ""
+	m.clearErr()
 	m.status = fillModel(m.cfg.Loading.Message, (dmr.Model{ID: id}).DisplayName())
 	ctx, gen := m.begin()
 	if m.client == nil {
@@ -798,7 +811,7 @@ func (m *Model) changeModel() (tea.Model, tea.Cmd) {
 	m.commitPartial()
 	m.loadKind = loadUnload
 	m.screen = screenLoading
-	m.errText = ""
+	m.clearErr()
 	m.status = "Unloading models to free the shared GPU…"
 	ctx, gen := m.begin()
 	if m.client == nil {
@@ -827,7 +840,7 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 	m.input.SetValue("")
 	m.turns = append(m.turns, turn{role: roleUser, content: text})
 	m.resetLiveReply()
-	m.errText = ""
+	m.clearErr()
 	m.skipImages = false
 	m.imageRetried = false
 	m.pendingImages = nil
@@ -1009,10 +1022,10 @@ func (m *Model) onHome(msg homeMsg) (tea.Model, tea.Cmd) {
 	m.modelID = ""
 	m.turns = nil
 	m.resetLiveReply()
-	m.errText = ""
+	m.clearErr()
 	switch {
 	case msg.err != nil:
-		m.errText = oneLine(msg.err)
+		m.setErr(msg.err, errUnload)
 		m.status = ""
 	case msg.skipped:
 		m.status = "Other sessions are connected. Models were left loaded."
@@ -1070,9 +1083,13 @@ func (m *Model) finishStream(err error) {
 	}
 	m.status = ""
 	if err != nil && !errors.Is(err, context.Canceled) {
-		m.errText = oneLine(err)
-		if dmr.ContextError(err) {
-			m.errText = "The conversation no longer fits the context. ctrl+x to compress or reset, or ctrl+o for a larger context. " + m.errText
+		m.setErr(err, errChat)
+		note := m.errText
+		if m.errDetail != "" && !strings.Contains(note, m.errDetail) {
+			note = strings.TrimSpace(note + "\n\n" + m.errDetail)
+		}
+		if strings.TrimSpace(note) != "" {
+			m.turns = append(m.turns, turn{role: roleNote, content: note})
 		}
 	} else if err == nil && m.files != nil && len(m.pendingImages) > 0 {
 		m.files.MarkSent(m.user, m.pendingImages)

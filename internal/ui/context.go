@@ -209,7 +209,7 @@ func (m *Model) resetHistory() {
 	m.usage = nil
 	m.pendingUsage = nil
 	m.usageTurns = 0
-	m.errText = ""
+	m.clearErr()
 }
 
 // splitForCompress returns the index of the first turn kept verbatim: the
@@ -319,7 +319,7 @@ func (m *Model) onCompress(msg compressMsg) (tea.Model, tea.Cmd) {
 	m.status = ""
 	switch {
 	case msg.err != nil:
-		m.errText = "Compress failed: " + oneLine(msg.err)
+		m.setErr(msg.err, errCompress)
 	case msg.summary == "":
 		m.errText = "Compress failed: the model returned an empty summary."
 	case msg.cut > len(m.turns):
