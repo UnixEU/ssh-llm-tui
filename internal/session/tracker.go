@@ -1,5 +1,5 @@
-// Package session counts live SSH sessions and unloads Docker Model Runner
-// when the last one ends.
+// Package session counts live SSH sessions and unloads the backend's
+// models when the last one ends.
 package session
 
 import (
@@ -10,11 +10,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/gpu"
 )
 
-// UnloadFunc stops every idle DMR runner. It is client.UnloadAll in production.
+// UnloadFunc adapts a function to backend.Unloader.
 type UnloadFunc func(ctx context.Context) (int, error)
+
+// UnloadAll calls f.
+func (f UnloadFunc) UnloadAll(ctx context.Context) (int, error) { return f(ctx) }
 
 // Tracker counts active TUI sessions. Leave unloads models only when the
 // count hits zero, and it re-checks after taking the GPU lock so a session
@@ -24,15 +28,17 @@ type Tracker struct {
 	n          int
 	generation int
 	gate       *gpu.Gate
-	unload     UnloadFunc
+	unload     backend.Unloader
 	timeout    time.Duration
 	log        *log.Logger
 }
 
 // Options configures a Tracker.
 type Options struct {
-	Gate    *gpu.Gate
-	Unload  UnloadFunc
+	Gate *gpu.Gate
+	// Unload frees idle models. Nil when the backend cannot unload; the
+	// tracker then only counts sessions.
+	Unload  backend.Unloader
 	Timeout time.Duration
 	Log     *log.Logger
 }
@@ -92,15 +98,15 @@ func (t *Tracker) UnloadIfSole(ctx context.Context) (int, bool, error) {
 			return errSkipped
 		}
 		if t.unload == nil {
-			t.log.Printf("unload skipped; no DMR client")
+			t.log.Printf("unload skipped; the backend cannot unload")
 			return nil
 		}
 		var uerr error
-		unloaded, uerr = t.unload(ctx)
+		unloaded, uerr = t.unload.UnloadAll(ctx)
 		if uerr != nil {
 			return uerr
 		}
-		t.log.Printf("unloaded %d DMR runner(s) for the only connected session", unloaded)
+		t.log.Printf("unloaded %d runner(s) for the only connected session", unloaded)
 		return nil
 	})
 	if errors.Is(err, errSkipped) {
@@ -124,7 +130,7 @@ func (t *Tracker) Leave() {
 		t.log.Printf("session ended; %d session(s) still connected, not unloading models", others)
 		return
 	}
-	t.log.Printf("last session ended; unloading all DMR runners")
+	t.log.Printf("last session ended; unloading all runners")
 	go t.unloadIfIdle(gen)
 }
 
@@ -139,14 +145,14 @@ func (t *Tracker) unloadIfIdle(gen int) {
 			return errSkipped
 		}
 		if t.unload == nil {
-			t.log.Printf("unload skipped; no DMR client")
+			t.log.Printf("unload skipped; the backend cannot unload")
 			return nil
 		}
-		n, err := t.unload(ctx)
+		n, err := t.unload.UnloadAll(ctx)
 		if err != nil {
 			return err
 		}
-		t.log.Printf("unloaded %d DMR runner(s) after the last session ended", n)
+		t.log.Printf("unloaded %d runner(s) after the last session ended", n)
 		return nil
 	})
 	if err == nil {

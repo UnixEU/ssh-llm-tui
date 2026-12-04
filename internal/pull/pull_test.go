@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 type fakePuller struct {
@@ -32,7 +32,7 @@ func (f *fakePuller) gate(ref string) chan error {
 	return g
 }
 
-func (f *fakePuller) Pull(ctx context.Context, ref string, fn func(dmr.PullProgress)) error {
+func (f *fakePuller) Pull(ctx context.Context, ref string, fn func(backend.PullProgress)) error {
 	f.mu.Lock()
 	f.running[ref] = true
 	if len(f.running) > f.max {
@@ -44,7 +44,7 @@ func (f *fakePuller) Pull(ctx context.Context, ref string, fn func(dmr.PullProgr
 		delete(f.running, ref)
 		f.mu.Unlock()
 	}()
-	fn(dmr.PullProgress{Done: 5, Total: 10})
+	fn(backend.PullProgress{Done: 5, Total: 10})
 	select {
 	case err := <-f.gate(ref):
 		return err

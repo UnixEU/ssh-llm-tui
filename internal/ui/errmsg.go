@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 // errKind selects the leading label and where the full text is offered.
@@ -28,8 +28,8 @@ func formatError(err error, kind errKind) (display, detail string) {
 		return "", ""
 	}
 	detail = strings.TrimSpace(err.Error())
-	r := dmr.Diagnose(err)
-	if r.Cause == dmr.CauseBusy && kind == errLoad {
+	r := backend.Diagnose(err)
+	if r.Cause == backend.CauseBusy && kind == errLoad {
 		// applyError handles the busy case with session-specific wording.
 		return "", detail
 	}
@@ -109,23 +109,23 @@ func oldRunnerHint(name, fallback string) string {
 	return "The runner's llama.cpp is too old for " + name + ". Update the Model Runner image, or wait for a newer one."
 }
 
-func hintFor(r dmr.Report) string {
+func hintFor(r backend.Report) string {
 	switch r.Cause {
-	case dmr.CauseUnsupportedArch:
+	case backend.CauseUnsupportedArch:
 		return oldRunnerHint(r.Arch, "this architecture")
-	case dmr.CauseUnsupportedTokenizer:
+	case backend.CauseUnsupportedTokenizer:
 		return oldRunnerHint(r.Tokenizer, "this tokenizer")
-	case dmr.CauseOOM:
+	case backend.CauseOOM:
 		return "Try a smaller context, another target, or a smaller model."
-	case dmr.CauseBadModel:
+	case backend.CauseBadModel:
 		return "Re-pull the model."
-	case dmr.CauseMissingBackend:
+	case backend.CauseMissingBackend:
 		return "Check the Model Runner image variant (CUDA, ROCm, or Vulkan) and that the GPU devices are passed through."
-	case dmr.CauseTimeout:
+	case backend.CauseTimeout:
 		return "The runner is busy or slow to start. Try again, or check its logs."
-	case dmr.CauseContext:
+	case backend.CauseContext:
 		return "ctrl+x to compress or reset, or ctrl+o for a larger context."
-	case dmr.CauseBusy:
+	case backend.CauseBusy:
 		return ""
 	default:
 		return "See the full error for details. If it looks like memory pressure, try a smaller context, another target, or a smaller model."
@@ -177,7 +177,7 @@ func errorSummary(err error) string {
 	if err == nil {
 		return ""
 	}
-	r := dmr.Diagnose(err)
+	r := backend.Diagnose(err)
 	if r.Summary != "" {
 		return capitalize(r.Summary)
 	}

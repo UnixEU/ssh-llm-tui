@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/downloads"
 	"github.com/UnixEU/ssh-llm-tui/internal/edits"
 	"github.com/UnixEU/ssh-llm-tui/internal/uploads"
@@ -133,7 +133,7 @@ func editModel(t *testing.T, srv *httptest.Server) (*Model, *uploads.Store, *dow
 	up := uploads.New(t.TempDir(), 1<<20, 100)
 	dl := downloads.New(t.TempDir(), 1<<20)
 	em := edits.NewManager()
-	m := New(Options{Config: cfg, Client: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background(), Files: up, Downloads: dl, Edits: em})
+	m := New(Options{Config: cfg, Backend: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background(), Files: up, Downloads: dl, Edits: em})
 	m.width, m.height = 120, 40
 	m.screen = screenChat
 	m.modelID = "ai/test"

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/UnixEU/ssh-llm-tui/internal/fit"
 )
 
@@ -29,7 +29,7 @@ func (m *Model) setupHeader(title string) string {
 // modelLine names the model and what is known about it.
 func (m *Model) modelLine() string {
 	f := m.fit
-	name := (dmr.Model{ID: f.model}).DisplayName()
+	name := m.displayName(f.model)
 	detail := f.info.Summary()
 	if !f.info.Known() {
 		detail = "size unknown: " + m.unknownReason()
@@ -257,10 +257,14 @@ func (m *Model) viewFit() string {
 	if n := m.loadedNote(); n != "" && !f.sameConfig && !(f.busy && f.errText != "") {
 		lines = append(lines, "", n)
 	}
-	req := m.configureRequest()
-	req.Model = (dmr.Model{ID: req.Model}).DisplayName()
-	cli := req.CLI()
-	footer := m.theme.muted.Width(max(1, m.width)).Render("Same as: " + cli)
+	footer := ""
+	if c, ok := backend.ConfigurerOf(m.backend); ok {
+		req := m.configureRequest()
+		req.Model = m.displayName(req.Model)
+		if cli := c.ConfigureCommand(req); cli != "" {
+			footer = m.theme.muted.Width(max(1, m.width)).Render("Same as: " + cli)
+		}
+	}
 	return joinLines(m.setupHeader("Memory check"), m.modelLine(), "", m.boxed(strings.Join(lines, "\n")), "", footer)
 }
 
@@ -285,7 +289,7 @@ func (m *Model) fixes() []string {
 			}
 		}
 	}
-	if f.others > 0 || f.loaded {
+	if (f.others > 0 || f.loaded) && (m.backend == nil || m.canUnload()) {
 		out = append(out, key("u", "unload idle models, then check again"))
 	}
 	if f.result.Verdict == fit.NoFit {

@@ -6,6 +6,7 @@
 - `docker-compose.amd.yml` requires numeric `VIDEO_GID` and `RENDER_GID` in `.env`. Docker resolves group names against the image, which has no `video` or `render` entries, so a name fallback failed on `up`.
 - Model load errors, and similar runner errors, are no longer flattened or cut short. The screen shows a short cause, a specific hint, and the key llama.cpp lines. `e` opens a scrollable view of the complete error (↑/↓, esc back). In chat, the same text is also added as a note so it can be copied from the transcript.
 - Hints are chosen by cause: an unknown architecture or tokenizer means the runner's llama.cpp is too old and the Model Runner image should be updated; out of memory still suggests a smaller context, another target, or a smaller model; a missing or corrupt GGUF suggests a re-pull; a missing GPU backend points at the runner image and device passthrough; a timeout suggests trying again or checking the runner logs. The generic memory advice is no longer attached to every failure.
+- Internal: the model server client now sits behind a backend interface (`internal/backend`) with optional capabilities (load, unload, configure, read context, running models, pull). The UI, pull manager and session tracker check a capability before using it. Docker Model Runner (`internal/backend/dmr`, formerly `internal/dmr`) is still the only backend and offers every capability, so behaviour is unchanged.
 
 ## 1.4.5
 

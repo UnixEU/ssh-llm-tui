@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -185,22 +185,25 @@ func fillModel(msg, model string) string {
 	return msg
 }
 
-func modelItems(models []dmr.Model) []list.Item {
+// modelItems builds the picker rows. be names the models; it may be nil.
+func modelItems(be backend.Backend, models []backend.Model) []list.Item {
 	items := make([]list.Item, 0, len(models))
 	for _, model := range models {
-		items = append(items, modelItem{model: model})
+		items = append(items, modelItem{model: model, name: backend.DisplayName(be, model.ID)})
 	}
 	return items
 }
 
 type modelItem struct {
-	model dmr.Model
+	model backend.Model
+	// name is the id as the backend shows it.
+	name string
 }
 
-func (m modelItem) Title() string       { return m.model.DisplayName() }
+func (m modelItem) Title() string       { return m.name }
 func (m modelItem) Description() string { return m.model.Summary() }
 func (m modelItem) FilterValue() string {
-	return m.model.DisplayName() + " " + m.model.ID + " " + m.model.Summary()
+	return m.name + " " + m.model.ID + " " + m.model.Summary()
 }
 
 // oneLine flattens err to a single line for tight status notes. It does not

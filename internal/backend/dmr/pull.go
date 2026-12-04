@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 )
 
 // pathCreate pulls a model: POST /models/create {"from": ref}. With
@@ -17,13 +19,6 @@ import (
 // "layer":{"id","size","current"}}. Cancelling the request cancels the
 // pull. See pkg/inference/models/http_handler.go and manager.go (Pull).
 const pathCreate = "/models/create"
-
-// PullProgress is the state of a pull after one progress line.
-type PullProgress struct {
-	Done    int64 // bytes downloaded over all layers seen so far
-	Total   int64 // bytes of all layers seen so far, or DMR's total
-	Message string
-}
 
 type pullLine struct {
 	Type    string `json:"type"`
@@ -39,7 +34,7 @@ type pullLine struct {
 // Pull downloads ref into DMR's model store and calls fn on every progress
 // line. It returns when DMR reports success, the stream ends, or ctx is
 // cancelled. Warnings are passed to fn as a message.
-func (c *Client) Pull(ctx context.Context, ref string, fn func(PullProgress)) error {
+func (c *Client) Pull(ctx context.Context, ref string, fn func(backend.PullProgress)) error {
 	body, _ := json.Marshal(map[string]string{"from": ref})
 	req, err := c.newRequest(ctx, http.MethodPost, pathCreate, bytes.NewReader(body))
 	if err != nil {
@@ -54,10 +49,10 @@ func (c *Client) Pull(ctx context.Context, ref string, fn func(PullProgress)) er
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &HTTPError{Op: "pull " + ref, Path: pathCreate, Status: resp.StatusCode, Body: errorBody(raw)}
+		return &backend.HTTPError{Op: "pull " + ref, Path: pathCreate, Status: resp.StatusCode, Body: backend.ErrorBody(raw)}
 	}
 	layers := map[string][2]int64{}
-	var p PullProgress
+	var p backend.PullProgress
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -68,7 +63,7 @@ func (c *Client) Pull(ctx context.Context, ref string, fn func(PullProgress)) er
 		var l pullLine
 		if json.Unmarshal(line, &l) != nil {
 			// DMR writes a plain-text error after the stream has started.
-			return fmt.Errorf("pull %s: %s", ref, errorBody(line))
+			return fmt.Errorf("pull %s: %s", ref, backend.ErrorBody(line))
 		}
 		switch l.Type {
 		case "error":

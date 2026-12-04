@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/diskspace"
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/hub"
 	"github.com/UnixEU/ssh-llm-tui/internal/pull"
 	"github.com/charmbracelet/lipgloss"
@@ -74,7 +75,7 @@ func newHubFixture(t *testing.T, free int64) *hubFixture {
 	t.Cleanup(cancel)
 	f.pulls = pull.New(ctx, client, 1)
 	f.m = New(Options{
-		Config: cfg, Client: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background(),
+		Config: cfg, Backend: client, Renderer: lipgloss.NewRenderer(io.Discard), User: "user", Session: context.Background(),
 		Hub:   hub.New(hub.Options{BaseURL: hubSrv.URL}),
 		Pulls: f.pulls,
 		DiskFree: func() (diskspace.Info, error) {
@@ -83,7 +84,7 @@ func newHubFixture(t *testing.T, free int64) *hubFixture {
 	})
 	f.m.width, f.m.height = 120, 32
 	f.m.screen = screenModels
-	f.m.models = []dmr.Model{{ID: "docker.io/ai/qwen3:latest"}}
+	f.m.models = []backend.Model{{ID: "docker.io/ai/qwen3:latest"}}
 	return f
 }
 

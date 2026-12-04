@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/UnixEU/ssh-llm-tui/internal/dmr"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -32,7 +32,7 @@ main: exiting due to model loading error
 `
 
 func TestFormatErrorUnknownArchitecture(t *testing.T) {
-	err := &dmr.HTTPError{
+	err := &backend.HTTPError{
 		Op:     "warm docker.io/ai/qwen4:35b-a3b-q4_K_M",
 		Path:   "/engines/v1/chat/completions",
 		Status: 500,
@@ -66,7 +66,7 @@ func TestFormatErrorUnknownArchitecture(t *testing.T) {
 }
 
 func TestFormatErrorUnknownPreTokenizer(t *testing.T) {
-	err := &dmr.HTTPError{
+	err := &backend.HTTPError{
 		Op:     "warm docker.io/ai/qwen4:35b-a3b-q4_K_M",
 		Path:   "/engines/v1/chat/completions",
 		Status: 500,
@@ -93,7 +93,7 @@ func TestFormatErrorUnknownPreTokenizer(t *testing.T) {
 }
 
 func TestFormatErrorOOMKeepsMemoryHint(t *testing.T) {
-	err := &dmr.HTTPError{Op: "warm ai/demo", Path: "/engines/v1/chat/completions", Status: 500, Body: "cudaMalloc failed: out of memory"}
+	err := &backend.HTTPError{Op: "warm ai/demo", Path: "/engines/v1/chat/completions", Status: 500, Body: "cudaMalloc failed: out of memory"}
 	display, _ := formatError(err, errLoad)
 	if !strings.Contains(display, "out of memory") {
 		t.Fatalf("display %q", display)
@@ -113,7 +113,7 @@ func TestFormatErrorHints(t *testing.T) {
 		{"something unexpected exploded in the runner", "See the full error for details."},
 	}
 	for _, c := range cases {
-		display, _ := formatError(&dmr.HTTPError{Op: "warm ai/demo", Path: "/x", Status: 500, Body: c.body}, errLoad)
+		display, _ := formatError(&backend.HTTPError{Op: "warm ai/demo", Path: "/x", Status: 500, Body: c.body}, errLoad)
 		if !strings.Contains(display, c.want) {
 			t.Errorf("body %q: display %q, want %q", c.body, display, c.want)
 		}
@@ -123,7 +123,7 @@ func TestFormatErrorHints(t *testing.T) {
 func TestFullErrorViewRoundTrip(t *testing.T) {
 	m := fitModel(t, map[string]string{"CONTEXT_SELECT": "off", "TARGET_SELECT": "off"}, nil)
 	probe(m, denseModel(), nil, 16)
-	err := &dmr.HTTPError{
+	err := &backend.HTTPError{
 		Op:     "warm docker.io/ai/qwen4:35b-a3b-q4_K_M",
 		Path:   "/engines/v1/chat/completions",
 		Status: 500,
@@ -165,7 +165,7 @@ func TestFullErrorViewRoundTrip(t *testing.T) {
 
 func TestOneLineDoesNotTruncate(t *testing.T) {
 	long := strings.Repeat("error-detail-", 40) + "qwen4exp-end"
-	got := oneLine(&dmr.HTTPError{Op: "warm", Path: "/x", Status: 500, Body: long})
+	got := oneLine(&backend.HTTPError{Op: "warm", Path: "/x", Status: 500, Body: long})
 	if !strings.Contains(got, "qwen4exp-end") {
 		t.Fatalf("oneLine cut the tail: %s", got)
 	}

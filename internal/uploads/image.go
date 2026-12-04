@@ -2,12 +2,13 @@ package uploads
 
 import (
 	"bytes"
-	"golang.org/x/image/draw"
-	"golang.org/x/image/webp"
 	"image"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+
+	"golang.org/x/image/draw"
+	"golang.org/x/image/webp"
 )
 
 const (
