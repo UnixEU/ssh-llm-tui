@@ -238,7 +238,7 @@ func TestBuildErrorsNeverCarryTheKey(t *testing.T) {
 
 func TestUnsupportedTypeIsRefused(t *testing.T) {
 	cfg := load(t, "backends:\n  - {name: a, type: dmr, url: 'http://a.example:1'}\n", nil)
-	cfg.Backends[0].Type = config.TypeAuto
+	cfg.Backends[0].Type = "ollama"
 	_, err := New(context.Background(), cfg, Options{})
 	if err == nil || !strings.Contains(err.Error(), "not supported yet") {
 		t.Fatalf("error %v", err)

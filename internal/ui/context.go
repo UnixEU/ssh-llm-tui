@@ -280,6 +280,10 @@ func (m *Model) startCompress() (tea.Model, tea.Cmd) {
 		m.ctxNote = "No backend is configured."
 		return m, nil
 	}
+	if m.needsHostOK() {
+		m.ctxNote = "Send a message first: chat to a custom URL needs your confirmation."
+		return m, nil
+	}
 	ctx, gen := m.begin()
 	m.streaming = true
 	m.compressing = true

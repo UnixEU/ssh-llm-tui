@@ -94,6 +94,13 @@ func New(opts Options) (*Client, error) {
 	return c, nil
 }
 
+// NewTransport is the transport New builds when Options.HTTP is nil:
+// proxy from the environment, the system roots plus caFile, and
+// certificate checks off only when insecure is set.
+func NewTransport(caFile string, insecure bool) (*http.Transport, error) {
+	return transport(caFile, insecure)
+}
+
 func transport(caFile string, insecure bool) (*http.Transport, error) {
 	tr := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,

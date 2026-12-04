@@ -128,6 +128,8 @@ The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` onl
 | `e` | memory check, model list, welcome, Docker Hub, and the full-error view | when a runner or load error is shown, open the complete error (scroll with ↑/↓, esc back). On Docker Hub this also works for a selected failed download |
 | `ctrl+o` | chat | change context size or GPU/CPU for the current model |
 | `r` | model list | refresh |
+| `b` | welcome, model list | open the backend screen: pick the model server for this session. See Backend screen and custom URLs |
+| ↑/↓, enter, `r`, `a`, `e`, `d`, esc | backend screen | choose, use for this session, check every backend again, add a custom URL (only when allowed), edit or remove a custom URL, go back |
 | `p` | model list | search Docker Hub and pull a model in the background. See Docker Hub models |
 | `ctrl+t` | chat | expand or collapse the latest reasoning block |
 | `ctrl+r` | chat | switch assistant replies between rendered Markdown and raw text |
@@ -169,6 +171,8 @@ Settings ending in `_BYTES` accept plain bytes (`10485760`) or a size with a bin
 | `DMR_REQUEST_TIMEOUT` | `60s` | chat and list timeout |
 | `DMR_WARM_TIMEOUT` | `10m` | model warm timeout |
 | `DEFAULT_BACKEND` | empty | name of the backend a session starts on, when `backends` lists more than one |
+| `ALLOW_CUSTOM_URLS` | `off` | `off`, `allowlist` or `any`: whether users may add their own model server URL for their session. See Backend screen and custom URLs |
+| `CUSTOM_URL_ALLOW_HOSTS` | empty | comma-separated `host`, `host:port`, address or CIDR entries for custom URLs. Replaces `backend_policy.allow_hosts` |
 | `WELCOME_TITLE` | `ssh-llm-tui` | welcome title when the banner is not shown |
 | `WELCOME_MESSAGE` | see YAML | welcome text when the banner is not shown |
 | `WELCOME_HINT` | press any key | line under the welcome text |
@@ -275,7 +279,7 @@ extra_hosts:
 
 ### Backends
 
-By default the `dmr` block above defines one backend, named `default`, and nothing else is needed. To describe the model servers explicitly, list them under `backends` in the YAML file. Only the admin writes this list; users cannot add servers.
+By default the `dmr` block above defines one backend, named `default`, and nothing else is needed. To describe the model servers explicitly, list them under `backends` in the YAML file. Only the admin writes this list. Users pick from it with `b`; they can add a server of their own only when `backend_policy` allows it, and only for their session (see Backend screen and custom URLs).
 
 ```yaml
 backends:
@@ -290,7 +294,7 @@ backends:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `name` | required | unique name, 1-40 letters, digits, `.`, `-` or `_` |
-| `type` | required | `dmr`, `llamacpp` or `openai`. `auto` is reserved and is refused with "not supported yet" |
+| `type` | required | `dmr`, `llamacpp`, `openai` or `auto`. `auto` probes the URL on first use and becomes one of the other three (see below) |
 | `url` | required | `http` or `https` address. No user name, password, query or fragment. `dmr` takes the origin. `llamacpp` takes the address `llama-server` answers on, such as `http://llama.example.internal:8080`; a trailing `/v1` is dropped and a reverse-proxy path is kept. `openai` takes the API base up to `/v1`, and `/models` and `/chat/completions` are appended |
 | `default` | only entry | the backend a session starts on. Exactly one, unless there is a single entry or `DEFAULT_BACKEND` names it |
 | `manage_lifecycle` | `true` for `dmr`, `false` otherwise | the app may unload models when the last session ends and on `ctrl+n`. Set `false` for a server other clients share. On a `llamacpp` router only the models this app loaded are unloaded |
@@ -319,8 +323,36 @@ Rules:
 - A redirect to another host is never followed. When a key is set no redirect is followed at all, so the key is never sent anywhere else. Without a key, redirects inside the same origin are followed (up to five).
 - Failures are named: a rejected key (401, 403), an unknown model or wrong URL (404), a rate limit (429, with `Retry-After`), a server that cannot be reached, a certificate problem, and a refused redirect each get a short cause and a hint. `e` shows the full error with any echoed key replaced by `***`.
 - A key is never written in the file. A field named `api_key`, `key`, `token`, `password` and similar is refused, and so is a URL with a user name or password. Keys are read once at startup, print as `***`, and are left out of logs and error messages. A key file is read as is; Docker secrets are mounted world-readable, so its mode is not checked. Keep the file out of the image and the repository. With compose, pass the variable through `environment:` or mount a `secrets:` file; the shipped files forward neither.
-- A new session starts on the default backend. Each backend has its own GPU lock, session count, model-size reader, measured-usage file (the default keeps `FIT_USAGE_PATH`; another backend adds its name before the extension) and pull queue.
+- A `type: auto` backend is probed on its first model list or chat, in this order: `GET /engines/v1/models` and `GET /engines/ps` answer (`dmr`); `GET /props` answers with llama-server settings (`llamacpp`, router or single model); `GET /models` under the URL's `/v1` returns an OpenAI-style list (`openai`). Otherwise the error names the status and the first line of the reply, with any key removed. A failed probe is tried again on the next call. The probe has `backend_policy.probe_timeout` (default `5s`). With a key set, the `dmr` step is skipped, since DMR takes no key. `manage_lifecycle` defaults to `false` for `auto`, and pulls are not offered; set the type explicitly when you know it.
+- A new session starts on the default backend, and `b` switches it. Each backend has its own GPU lock, session count, model-size reader, measured-usage file (the default keeps `FIT_USAGE_PATH`; another backend adds its name before the extension) and pull queue.
 - Features follow what the backend offers: no pull hides the Hub search, no unload turns `ctrl+n` into "back to the list", and a backend without `local_resources` shows `remote backend` in place of the GPU panel and skips the memory check. The context and target pickers still apply, since they configure the server over HTTP.
+
+### Backend screen and custom URLs
+
+`b` on the welcome screen or the model list opens the backend screen. Each row shows the backend's name, type (with the llama.cpp mode and build once known), host, a health dot, what it offers (`[load]`, `[unload]`, `[ctx]`, `[running]`, `[pull]`, `[local]`), and its model count. A backend with `tls.insecure_skip_verify` is flagged. Enter binds the session to the selected backend and opens its model list; `r` checks every backend again.
+
+- The binding is per SSH session. Switching ends the chat and the model on the old backend for this session. The session moves from the old backend's session count to the new one's, so the old backend unloads only when this was its last session and its `manage_lifecycle` allows it. Other sessions are not affected.
+- Health: the bound backend is checked when the session starts, and every backend when the screen opens. A result is reused for 30 seconds. Green means the last model list or chat worked, red that it failed (until the next success), and an empty dot that nothing has been checked yet. The dot is shown in the model list header and in the chat title.
+- The model list header reads `Backend: name (type) · N models`.
+
+Custom URLs are off by default. The admin turns them on in the YAML file or with `ALLOW_CUSTOM_URLS` and `CUSTOM_URL_ALLOW_HOSTS`:
+
+```yaml
+backend_policy:
+  custom_urls: allowlist   # off (default) | allowlist | any
+  allow_hosts:             # host, host:port, address or CIDR
+    - llm.example.com
+    - 198.51.100.0/24
+  probe_timeout: 5s
+```
+
+- `allowlist`: only listed hosts and ranges can be added.
+- `any`: any public host. Loopback, private ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`) and container networks are still refused unless `allow_hosts` lists them. `any` is refused at startup while `AUTH_MODE=open`, since anyone who can connect could then make the server send requests to any host.
+- Never reachable, whatever is listed: link-local addresses (`169.254.0.0/16`, `fe80::/10`, including the cloud metadata address `169.254.169.254`), other metadata addresses, unspecified, multicast, broadcast and reserved addresses.
+- The address is checked when the connection is made, on every connection, so a name that later resolves to a refused address (DNS rebinding) is still refused. Proxy variables are ignored for custom URLs, a redirect to another host is never followed, error replies are size-limited, and the backend screen shows a status rather than a reply body.
+- With custom URLs on, `a` on the backend screen adds one: a URL and a type (`auto` by default; tab changes it). There is no key field: a custom URL never carries a key, since keys belong to admin backends only. The server is probed first and the result (type, version, model count) is shown; a second enter uses it. `e` edits and `d` removes a custom entry; admin entries cannot be changed. A session holds at most four, they are kept in memory only and end with the session.
+- Before the first message to a custom URL, the chat asks once, naming the host, whether to send: chat text and the content of included uploaded files go to that host. `n` keeps the text unsent.
+- A custom URL never unloads models, never pulls, and never shows this host's GPU panel or runs the memory check.
 
 ## Auth and the host key
 
@@ -620,7 +652,8 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 - No Docker socket, no `docker` CLI, and no shell in the session. Context size and GPU/CPU placement use DMR's HTTP API, whose runtime flags DMR checks against its own allowlist.
 - The optional model store mount is read-only. The app only reads GGUF headers and the store index from it, and its free space for the pull check.
 - Model pulls (`p`, on by default for every user) go through DMR's HTTP API, not the Docker socket. The Hub is read anonymously over HTTPS. Anyone who can log in can fill the model disk up to `MODEL_PULL_MIN_FREE`; set `MODEL_PULL=off` where that is not wanted.
-- Chat text is sent only to DMR. The server log records connections and model ids, not message bodies.
+- Chat text is sent only to the backend the session is bound to: an admin backend, or a custom URL the user added and confirmed. The server log records connections, backend names and model ids, and the host of an added custom URL, not message bodies.
+- Custom URLs are off by default. When on, every connection to one is checked against `backend_policy` at connect time; link-local and metadata addresses are never reachable. See Backend screen and custom URLs.
 - The image runs as non-root (uid 65532), read-only, with all capabilities dropped and `no-new-privileges`.
 - Do not commit host keys or `authorized_keys`.
 - Model-proposed edits never touch the uploaded files and are never run. They are applied only after review, and only to text files inside the user's upload paths.

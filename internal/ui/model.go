@@ -16,6 +16,7 @@ import (
 	"github.com/UnixEU/ssh-llm-tui/internal/gpuinfo"
 	"github.com/UnixEU/ssh-llm-tui/internal/hub"
 	"github.com/UnixEU/ssh-llm-tui/internal/pull"
+	"github.com/UnixEU/ssh-llm-tui/internal/registry"
 	"github.com/UnixEU/ssh-llm-tui/internal/sysmem"
 	"github.com/UnixEU/ssh-llm-tui/internal/sysstat"
 	"github.com/UnixEU/ssh-llm-tui/internal/think"
@@ -44,6 +45,7 @@ const (
 	screenFiles
 	screenHub
 	screenErrDetail
+	screenBackends
 )
 
 type loadKind int
@@ -111,6 +113,10 @@ type Options struct {
 	// DiskFree reads the model disk; defaults to the filesystem holding
 	// the configured models directory.
 	DiskFree func() (diskspace.Info, error)
+	// Sessions is this session's backend binding. When set, b opens the
+	// backend screen, and Backend, Gate, Unloader, Resolver, Learned, Hub
+	// and Pulls come from the bound backend. Nil keeps the fixed backend.
+	Sessions *registry.Session
 }
 
 // Model is the bubbletea application for one SSH session.
@@ -214,6 +220,14 @@ type Model struct {
 	exported         bool
 	archive          string
 
+	// Backend binding: the session's registry view, the bound entry, the
+	// backend screen, and the custom hosts the user agreed to send to.
+	sessions *registry.Session
+	entry    *registry.Entry
+	bk       *pickerState
+	hostOK   map[string]bool
+	hostAsk  bool
+
 	gen    int
 	cancel context.CancelFunc
 }
@@ -280,6 +294,8 @@ func New(opts Options) *Model {
 	items.SetFilteringEnabled(true)
 	items.DisableQuitKeybindings()
 	items.SetStatusBarItemName("model", "models")
+	// b opens the backend screen; pgup, left, h and u still page back.
+	items.KeyMap.PrevPage.SetKeys("left", "h", "pgup", "u")
 	styleList(opts.Renderer, &items)
 
 	sp := spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(th.spinner))
@@ -295,7 +311,7 @@ func New(opts Options) *Model {
 
 	vp := viewport.New(80, 16)
 
-	return &Model{
+	m := &Model{
 		cfg:       opts.Config,
 		backend:   opts.Backend,
 		backName:  opts.BackendName,
@@ -330,11 +346,19 @@ func New(opts Options) *Model {
 		viewport:   vp,
 		input:      ti,
 		mouseOn:    true,
+		sessions:   opts.Sessions,
 	}
+	if opts.Sessions != nil {
+		m.applyEntry(opts.Sessions.Current())
+	}
+	return m
 }
 
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.spinner.Tick}
+	if m.entry != nil {
+		cmds = append(cmds, m.probeCmd(m.entry, false))
+	}
 	if m.session != nil && m.session.Done() != nil {
 		cmds = append(cmds, waitSession(m.session))
 	}
@@ -417,6 +441,10 @@ func (m *Model) dispatchMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onHubTags(msg)
 	case hubTickMsg:
 		return m.onHubTick()
+	case healthMsg:
+		return m, nil
+	case customMsg:
+		return m.onCustom(msg)
 	default:
 		return m, nil
 	}
@@ -441,6 +469,9 @@ func (m *Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if msg.String() == "e" && m.hasErrDetail() {
 			return m.openErrDetail()
 		}
+		if msg.String() == "b" && m.pickerOn() {
+			return m.openBackends()
+		}
 		return m.openModels()
 	case screenLoading:
 		return m, nil
@@ -464,6 +495,8 @@ func (m *Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.onHubKey(msg)
 	case screenErrDetail:
 		return m.onErrDetailKey(msg)
+	case screenBackends:
+		return m.onBackendsKey(msg)
 	default:
 		return m, nil
 	}
@@ -497,6 +530,10 @@ func (m *Model) onModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !filtering && m.hubReady() {
 			return m.openHub()
 		}
+	case "b":
+		if !filtering && m.pickerOn() {
+			return m.openBackends()
+		}
 	case "enter":
 		if m.fetching || len(m.models) == 0 {
 			return m, nil
@@ -512,6 +549,9 @@ func (m *Model) onModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) onChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.hostAsk {
+		return m.onHostAskKey(msg)
+	}
 	switch msg.String() {
 	case "esc":
 		return m.backToWelcome()
@@ -637,11 +677,13 @@ func (m *Model) onModels(msg modelsMsg) (tea.Model, tea.Cmd) {
 		m.status = ""
 	}
 	if msg.err != nil {
+		m.observe(msg.err, -1)
 		m.models = nil
 		m.setErr(msg.err, errList)
 		_ = m.list.SetItems(nil)
 		return m, nil
 	}
+	m.observe(nil, len(msg.models))
 	m.clearErr()
 	m.models = msg.models
 	return m, m.list.SetItems(modelItems(m.backend, msg.models))
@@ -852,6 +894,13 @@ func (m *Model) changeModel() (tea.Model, tea.Cmd) {
 func (m *Model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.input.Value())
 	if text == "" || m.modelID == "" {
+		return m, nil
+	}
+	if m.needsHostOK() {
+		// Nothing goes to a user-added host until the user agrees once.
+		m.hostAsk = true
+		m.turns = append(m.turns, turn{role: roleNote, content: m.hostAskText()})
+		m.syncTranscript(true)
 		return m, nil
 	}
 	m.input.SetValue("")
@@ -1104,6 +1153,9 @@ func (m *Model) finishStream(err error) {
 		m.pendingUsage = nil
 	}
 	m.status = ""
+	if !errors.Is(err, context.Canceled) {
+		m.observe(err, -1)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		m.setErr(err, errChat)
 		note := m.errText

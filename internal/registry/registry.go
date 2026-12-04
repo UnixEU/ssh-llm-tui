@@ -11,11 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/auto"
+	"github.com/UnixEU/ssh-llm-tui/internal/backend/detect"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/dmr"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/httpx"
 	"github.com/UnixEU/ssh-llm-tui/internal/backend/llamacpp"
@@ -25,6 +28,7 @@ import (
 	"github.com/UnixEU/ssh-llm-tui/internal/gpu"
 	"github.com/UnixEU/ssh-llm-tui/internal/hub"
 	"github.com/UnixEU/ssh-llm-tui/internal/modelstore"
+	"github.com/UnixEU/ssh-llm-tui/internal/netguard"
 	"github.com/UnixEU/ssh-llm-tui/internal/pull"
 	"github.com/UnixEU/ssh-llm-tui/internal/secret"
 	"github.com/UnixEU/ssh-llm-tui/internal/session"
@@ -58,6 +62,11 @@ type Entry struct {
 	// ManageLifecycle and LocalResources are the config flags.
 	ManageLifecycle bool
 	LocalResources  bool
+	// Custom marks a URL a user added for one session. It has no key,
+	// never unloads, and goes through the dial guard.
+	Custom bool
+
+	health healthState
 }
 
 // Factory builds the backend for one config entry.
@@ -74,6 +83,9 @@ type Options struct {
 	Log *log.Logger
 	// Factories replaces the built-in kinds. Used in tests.
 	Factories map[string]Factory
+	// Guard adjusts the custom URL policy, such as a fake resolver in
+	// tests. Nil uses the config as is.
+	Guard func(netguard.Policy) netguard.Policy
 }
 
 // Registry resolves backends by name.
@@ -81,15 +93,22 @@ type Registry struct {
 	entries []*Entry
 	byName  map[string]*Entry
 	def     *Entry
+	cfg     config.Config
+	opts    Options
+	// probes caps the health and detection probes running at once.
+	probes chan struct{}
 }
+
+// maxProbes is how many probes may run at once across all sessions.
+const maxProbes = 4
 
 // New builds every backend in cfg. ctx bounds the pull queues.
 func New(ctx context.Context, cfg config.Config, opts Options) (*Registry, error) {
-	factories := map[string]Factory{config.TypeDMR: newDMR, config.TypeLlamaCpp: newLlamaCpp, config.TypeOpenAI: newOpenAI}
+	factories := map[string]Factory{config.TypeDMR: newDMR, config.TypeLlamaCpp: newLlamaCpp, config.TypeOpenAI: newOpenAI, config.TypeAuto: newAuto}
 	for k, f := range opts.Factories {
 		factories[k] = f
 	}
-	r := &Registry{byName: map[string]*Entry{}}
+	r := &Registry{byName: map[string]*Entry{}, cfg: cfg, opts: opts, probes: make(chan struct{}, maxProbes)}
 	for _, bc := range cfg.Backends {
 		f, ok := factories[bc.Type]
 		if !ok {
@@ -134,6 +153,7 @@ func (r *Registry) build(ctx context.Context, cfg config.Config, bc config.Backe
 		ManageLifecycle: backend.MaxCaps(be).Has(backend.CapUnload),
 		LocalResources:  backend.MaxCaps(be).Has(backend.CapLocalResources),
 		Resolver:        fit.NewResolver(nil),
+		health:          healthState{timeout: cfg.BackendPolicy.Timeout(), sem: r.probes},
 	}
 	var unloader backend.Unloader
 	if e.ManageLifecycle {
@@ -191,8 +211,65 @@ func (r *Registry) All() []*Entry { return append([]*Entry(nil), r.entries...) }
 func (r *Registry) Len() int { return len(r.entries) }
 
 func newDMR(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	return makeDMR(b, cfg, nil)
+}
+
+func newLlamaCpp(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	return makeLlamaCpp(b, cfg, nil)
+}
+
+func newOpenAI(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	return makeOpenAI(b, cfg, nil)
+}
+
+// newAuto probes the server on first use and builds the matching kind with
+// the same settings. The probe uses the entry's key and TLS settings.
+func newAuto(b config.Backend, cfg config.Config) (backend.Backend, error) {
+	tr, err := httpx.NewTransport(b.TLS.CAFile, b.TLS.InsecureSkipVerify)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Transport: tr}
+	probe := func(ctx context.Context) (detect.Result, error) {
+		return detect.Probe(ctx, detect.Options{
+			URL:              b.URL,
+			APIKey:           b.APIKey,
+			AllowInsecureKey: b.AllowInsecureKey,
+			HTTP:             hc,
+			Timeout:          cfg.BackendPolicy.Timeout(),
+		})
+	}
+	return auto.New(probe, func(r detect.Result) (backend.Backend, error) {
+		return makeKind(r.Kind, withURL(b, r), cfg, nil)
+	}), nil
+}
+
+func withURL(b config.Backend, r detect.Result) config.Backend {
+	b.Type, b.URL = r.Kind, r.URL
+	return b
+}
+
+// makeKind builds a found or chosen kind. hc replaces the default HTTP
+// client, such as the guarded one for a custom URL.
+func makeKind(kind string, b config.Backend, cfg config.Config, hc *http.Client) (backend.Backend, error) {
+	switch kind {
+	case config.TypeDMR:
+		if b.APIKey.IsSet() {
+			return nil, errors.New("the server is a dmr server, which takes no API key; remove the key or set the type")
+		}
+		return makeDMR(b, cfg, hc)
+	case config.TypeLlamaCpp:
+		return makeLlamaCpp(b, cfg, hc)
+	case config.TypeOpenAI:
+		return makeOpenAI(b, cfg, hc)
+	}
+	return nil, fmt.Errorf("type %q cannot be built", kind)
+}
+
+func makeDMR(b config.Backend, cfg config.Config, hc *http.Client) (backend.Backend, error) {
 	return dmr.New(dmr.Options{
 		BaseURL:            b.URL,
+		HTTP:               hc,
 		RequestTimeout:     b.RequestTimeout.Duration(),
 		WarmTimeout:        b.WarmTimeout.Duration(),
 		StreamUsage:        usageMode(b, cfg),
@@ -201,9 +278,10 @@ func newDMR(b config.Backend, cfg config.Config) (backend.Backend, error) {
 	})
 }
 
-func newLlamaCpp(b config.Backend, cfg config.Config) (backend.Backend, error) {
+func makeLlamaCpp(b config.Backend, cfg config.Config, hc *http.Client) (backend.Backend, error) {
 	return llamacpp.New(llamacpp.Options{
 		BaseURL:            b.URL,
+		HTTP:               hc,
 		APIKey:             b.APIKey,
 		AllowInsecureKey:   b.AllowInsecureKey,
 		RequestTimeout:     b.RequestTimeout.Duration(),
@@ -215,9 +293,10 @@ func newLlamaCpp(b config.Backend, cfg config.Config) (backend.Backend, error) {
 	})
 }
 
-func newOpenAI(b config.Backend, cfg config.Config) (backend.Backend, error) {
+func makeOpenAI(b config.Backend, cfg config.Config, hc *http.Client) (backend.Backend, error) {
 	return openai.New(openai.Options{
 		BaseURL:            b.URL,
+		HTTP:               hc,
 		APIKey:             b.APIKey,
 		AllowInsecureKey:   b.AllowInsecureKey,
 		RequestTimeout:     b.RequestTimeout.Duration(),

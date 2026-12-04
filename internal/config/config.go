@@ -63,6 +63,8 @@ type Config struct {
 	Backends []Backend `yaml:"backends"`
 	// DefaultBackend names the backend a new session starts on. Set by Load.
 	DefaultBackend string `yaml:"-"`
+	// BackendPolicy says whether users may add their own model server URLs.
+	BackendPolicy BackendPolicy `yaml:"backend_policy"`
 	// Warnings are config notes for the startup log. Set by Load.
 	Warnings []string `yaml:"-"`
 	Welcome  Welcome  `yaml:"welcome"`
@@ -396,6 +398,9 @@ func Load(opts LoadOptions) (Config, error) {
 		return Config{}, err
 	}
 	if err := cfg.resolveBackends(getenv, legacyInFile, supportedTypes); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.resolvePolicy(getenv); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

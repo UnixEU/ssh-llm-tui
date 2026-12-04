@@ -32,8 +32,8 @@ dmr:
 # Types: dmr; llamacpp (llama.cpp's llama-server: a router loads and
 # unloads models, a single-model server serves its one model); and openai
 # (any server with the OpenAI-style /models and /chat/completions routes,
-# chat and model list only). auto is reserved and is refused with "not
-# supported yet".
+# chat and model list only). auto probes the URL on first use and picks one
+# of the three; set the type explicitly when you know it.
 #
 # backends:
 #   - name: local-dmr          # unique; DEFAULT_BACKEND refers to it
@@ -76,6 +76,21 @@ dmr:
 # With backends set, dmr.* is legacy and ignored. DMR_BASE_URL,
 # DMR_REQUEST_TIMEOUT and DMR_WARM_TIMEOUT then override the default
 # backend only, and only when it is a dmr backend.
+
+# What users may add next to the backends above. b opens the backend
+# screen in a session. With custom URLs on, a user may also add a model
+# server URL (no key) for their own session only.
+backend_policy:
+  # off (default) | allowlist | any. any is refused while auth_mode is
+  # open. Env: ALLOW_CUSTOM_URLS.
+  custom_urls: "off"
+  # host, host:port, address or CIDR entries. With allowlist only these
+  # are reachable. With any they open loopback and private ranges, which
+  # are refused otherwise. Link-local and metadata addresses are always
+  # refused. Env: CUSTOM_URL_ALLOW_HOSTS (comma separated).
+  allow_hosts: []
+  # Bounds the health probe and type auto detection.
+  probe_timeout: 5s
 
 welcome:
   title: ssh-llm-tui
