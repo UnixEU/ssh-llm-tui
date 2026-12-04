@@ -102,14 +102,14 @@ docker model install-runner --backend llama.cpp --gpu vulkan
 
 For a consumer card that ROCm does not list, some hosts also need `HSA_OVERRIDE_GFX_VERSION` on the Model Runner container (for example `11.0.0` on many RDNA3 cards). Set that on DMR, not in this compose file. The same applies to `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` if you need to pick a GPU.
 
+Set `VIDEO_GID` and `RENDER_GID` in `.env` to the numeric host GIDs of the `video` and `render` groups before you start the TUI. They are required: Docker resolves group names against the image's `/etc/group`, which has no `video` or `render` entries, so a name fails on `up`. Look them up with `getent group video render`, or `stat -c %g /dev/dri/renderD128 /dev/kfd` if a group name is missing. See `.env.example`.
+
 Then start the TUI:
 
 ```bash
 docker compose -f docker-compose.amd.yml build
 docker compose -f docker-compose.amd.yml up -d
 ```
-
-Set `VIDEO_GID` and `RENDER_GID` in `.env` to the host GIDs of the `video` and `render` groups if the group names would resolve to different IDs inside the image. See `.env.example`.
 
 The GPU panel and the live VRAM figures in the memory check use `nvidia-smi` only. On AMD the GPU row shows `n/a` and chat still works. The memory check then uses earlier measured usage, or asks before loading a model of unknown size. Host CPU and RAM in the status block still appear.
 

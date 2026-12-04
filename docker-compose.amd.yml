@@ -55,9 +55,11 @@ services:
     # /dev/kfd is the compute interface, shared by all GPUs.
     # /dev/dri holds the render nodes; passing the directory exposes every GPU.
     # group_add is required because the image runs as uid 65532, not root.
-    # Defaults are the group names; set VIDEO_GID and RENDER_GID in .env to the
-    # host GIDs (`getent group video render`) when those names would resolve to
-    # different IDs inside the image.
+    # Docker resolves group names against the image's /etc/group, which has
+    # no video or render entries, so these must be numeric host GIDs. Set
+    # VIDEO_GID and RENDER_GID in .env; there are no defaults, because render
+    # GIDs vary by distro. Look them up with `getent group video render`, or
+    # `stat -c %g /dev/dri/renderD128 /dev/kfd` if a group name is missing.
     # seccomp=unconfined is omitted: AMD documents it as optional, for HPC
     # workloads that use numactl. ipc: host is omitted: it is for multi-GPU
     # shared memory in inference containers. This service keeps cap_drop ALL
@@ -66,8 +68,8 @@ services:
       - /dev/kfd
       - /dev/dri
     group_add:
-      - ${VIDEO_GID:-video}
-      - ${RENDER_GID:-render}
+      - "${VIDEO_GID:?set VIDEO_GID to the host video group id}"
+      - "${RENDER_GID:?set RENDER_GID to the host render group id}"
     environment:
       GPU_STATS: auto
       GPU_POLL_INTERVAL: 2s

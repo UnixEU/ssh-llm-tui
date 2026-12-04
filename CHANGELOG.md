@@ -3,6 +3,7 @@
 ## 1.4.6 (unreleased)
 
 - Add `docker-compose.amd.yml` for hosts with AMD GPUs. It matches `docker-compose.yml` except for the GPU device section (`/dev/kfd` and `/dev/dri`, plus the host `video` and `render` groups). Docker Model Runner still runs on the host; use `docker model install-runner --gpu rocm` (or `--gpu vulkan`). The GPU panel remains NVIDIA-only and shows `n/a` on AMD.
+- `docker-compose.amd.yml` requires numeric `VIDEO_GID` and `RENDER_GID` in `.env`. Docker resolves group names against the image, which has no `video` or `render` entries, so a name fallback failed on `up`.
 
 ## 1.4.5
 
