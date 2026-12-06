@@ -127,10 +127,14 @@ func looksVisionText(s string) bool {
 	return false
 }
 
+// ErrInterruptedReply indicates an EOF without a completion signal.
+var ErrInterruptedReply = errors.New("reply interrupted before the backend reported completion")
+
 // StreamEvent is one step of a streaming completion.
 type StreamEvent struct {
-	Content   string
-	Reasoning string
+	FinishReason string
+	Content      string
+	Reasoning    string
 	// Usage is set on the event that carries the token counts, usually
 	// the last chunk before [DONE].
 	Usage *Usage

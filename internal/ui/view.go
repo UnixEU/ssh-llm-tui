@@ -404,7 +404,7 @@ func (m *Model) helpLabels(short bool) []string {
 		if m.configures() {
 			opts = append(opts, "ctrl+o options")
 		}
-		opts = append(opts, "ctrl+x context", "ctrl+f files")
+		opts = append(opts, "ctrl+x context", "ctrl+f files", "ctrl+p preview")
 		if m.editsReady() {
 			opts = append(opts, "ctrl+e changes")
 		}

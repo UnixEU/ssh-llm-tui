@@ -2,13 +2,14 @@ package uploads
 
 import (
 	"bytes"
+	"fmt"
 	"image"
-	"image/gif"
+	_ "image/gif"
 	"image/jpeg"
 	"image/png"
 
 	"golang.org/x/image/draw"
-	"golang.org/x/image/webp"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -46,8 +47,7 @@ func SniffImage(data []byte) string {
 // re-encodes it. GIF uses the first frame. ok is false when the bytes are
 // not a supported image.
 func PrepareImage(name string, data []byte, maxPx int, maxBytes int) (PreparedImage, bool, error) {
-	kind := SniffImage(data)
-	if kind == "" {
+	if SniffImage(data) == "" {
 		return PreparedImage{}, false, nil
 	}
 	if maxPx <= 0 {
@@ -56,7 +56,15 @@ func PrepareImage(name string, data []byte, maxPx int, maxBytes int) (PreparedIm
 	if maxBytes <= 0 {
 		maxBytes = DefaultImageMaxBytes
 	}
-	img, err := decodeImage(kind, data)
+	const maxSourcePixels = 16_000_000
+	meta, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return PreparedImage{}, true, err
+	}
+	if meta.Width < 1 || meta.Height < 1 || meta.Width > maxSourcePixels/meta.Height {
+		return PreparedImage{}, true, fmt.Errorf("source image exceeds the %d pixel limit", maxSourcePixels)
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return PreparedImage{}, true, err
 	}
@@ -82,22 +90,6 @@ type encodedImage struct {
 }
 
 func (e encodedImage) Bounds() image.Rectangle { return image.Rect(0, 0, e.w, e.h) }
-
-func decodeImage(kind string, data []byte) (image.Image, error) {
-	r := bytes.NewReader(data)
-	switch kind {
-	case "png":
-		return png.Decode(r)
-	case "jpeg":
-		return jpeg.Decode(r)
-	case "gif":
-		return gif.Decode(r)
-	case "webp":
-		return webp.Decode(r)
-	default:
-		return nil, image.ErrFormat
-	}
-}
 
 func fitImage(src image.Image, maxPx int) image.Image {
 	b := src.Bounds()

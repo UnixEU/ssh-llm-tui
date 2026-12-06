@@ -69,6 +69,9 @@ func (m *Model) ctxLimit() (int, string) {
 	if m.ctxDetected > 0 {
 		return m.ctxDetected, "configured on the backend"
 	}
+	if override := m.modelOverride(); override.ContextWindow > 0 {
+		return override.ContextWindow, "configured for this model"
+	}
 	for _, mod := range m.models {
 		if mod.ID == m.modelID && mod.ContextWindow > 0 {
 			if m.backend != nil && !backend.Has(m.backend, backend.CapLoad) {
@@ -295,7 +298,7 @@ func (m *Model) startCompress() (tea.Model, tea.Cmd) {
 		{Role: "system", Content: m.cfg.Chat.CompressPrompt},
 		{Role: "user", Content: compressTranscript(m.summary, m.turns[:cut])},
 	}
-	ch := m.backend.ChatStream(ctx, m.modelID, msgs)
+	ch := m.chatStream(ctx, msgs)
 	return m, collectSummary(gen, cut, ch)
 }
 

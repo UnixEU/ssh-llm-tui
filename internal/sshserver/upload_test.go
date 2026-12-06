@@ -2,6 +2,7 @@ package sshserver
 
 import (
 	"context"
+	"crypto/ed25519"
 	"io"
 	"net"
 	"os"
@@ -239,4 +240,95 @@ func scpPut(conn *gossh.Client, target, name, body string) error {
 	}
 	_ = stdin.Close()
 	return session.Wait()
+}
+
+func TestNamedAccountsShareOnlyTheirWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	newKey := func() gossh.Signer {
+		t.Helper()
+		_, private, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := gossh.NewSignerFromKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer
+	}
+	alice, secondAlice, bob := newKey(), newKey(), newKey()
+	writeKeys := func(name string, signers ...gossh.Signer) string {
+		t.Helper()
+		var keys []byte
+		for _, signer := range signers {
+			keys = append(keys, gossh.MarshalAuthorizedKey(signer.PublicKey())...)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, keys, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	cfg := config.Server{
+		HostKeyPath: filepath.Join(dir, "host_key"),
+		AuthMode:    "keys",
+		Accounts: map[string]config.Account{
+			"alice": {AuthorizedKeysPath: writeKeys("alice", alice, secondAlice)},
+			"bob":   {AuthorizedKeysPath: writeKeys("bob", bob)},
+		},
+	}
+	store := uploads.New(filepath.Join(dir, "uploads"), 1<<20, 10)
+	server, err := New(cfg, func(ssh.Session) (tea.Model, []tea.ProgramOption) {
+		return idleModel{}, nil
+	}, nil, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	dial := func(user string, signer gossh.Signer) (*gossh.Client, error) {
+		return gossh.Dial("tcp", listener.Addr().String(), &gossh.ClientConfig{
+			User: user, Auth: []gossh.AuthMethod{gossh.PublicKeys(signer)},
+			HostKeyCallback: gossh.InsecureIgnoreHostKey(), Timeout: 3 * time.Second,
+		})
+	}
+	openSFTP := func(user string, signer gossh.Signer) *sftp.Client {
+		t.Helper()
+		client, err := dial(user, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		files, err := sftp.NewClient(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = files.Close() })
+		return files
+	}
+	if conn, err := dial("alice", bob); err == nil {
+		_ = conn.Close()
+		t.Fatal("Bob's key authenticated as Alice")
+	}
+	first := openSFTP("alice", alice)
+	f, err := first.Create("/uploads/shared.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("Alice's file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openSFTP("alice", secondAlice).Stat("/uploads/shared.txt"); err != nil {
+		t.Fatalf("Alice's second key missed her workspace: %v", err)
+	}
+	if _, err := openSFTP("bob", bob).Stat("/uploads/shared.txt"); !os.IsNotExist(err) {
+		t.Fatalf("Bob's workspace lookup returned %v", err)
+	}
 }

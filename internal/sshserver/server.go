@@ -1,9 +1,10 @@
 // Package sshserver is the Wish SSH frontend. A connection gets the TUI
-// instead of a shell. Any username is accepted. Auth is either open
-// (NoClientAuth) or an authorized_keys file.
+// instead of a shell. Auth is open or key-based.
 package sshserver
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -80,6 +81,11 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 		mws = append(mws, transfer.MiddlewareWith(files, stores.Downloads))
 	}
 	mws = append(mws, logging.Middleware())
+	if cfg.AuthMode == "keys" && len(cfg.Accounts) == 0 {
+		mws = append(mws, func(next ssh.Handler) ssh.Handler {
+			return func(sess ssh.Session) { next(keyWorkspace{sess}) }
+		})
+	}
 
 	opts := []ssh.Option{
 		wish.WithAddress(cfg.Addr()),
@@ -88,7 +94,13 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 		wish.WithMiddleware(mws...),
 	}
 	if files != nil {
-		opts = append(opts, wish.WithSubsystem("sftp", transfer.SubsystemWith(files, stores.Downloads)))
+		serve := transfer.SubsystemWith(files, stores.Downloads)
+		opts = append(opts, wish.WithSubsystem("sftp", func(sess ssh.Session) {
+			if cfg.AuthMode == "keys" && len(cfg.Accounts) == 0 {
+				sess = keyWorkspace{sess}
+			}
+			serve(sess)
+		}))
 	}
 
 	switch cfg.AuthMode {
@@ -97,7 +109,14 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 		// NoClientAuth. OpenSSH's first "none" request then succeeds, so a
 		// client connects with no key and no password. Any username is accepted.
 	case "keys":
-		opts = append(opts, wish.WithAuthorizedKeys(cfg.AuthorizedKeysPath))
+		if len(cfg.Accounts) == 0 {
+			opts = append(opts, wish.WithAuthorizedKeys(cfg.AuthorizedKeysPath))
+		} else {
+			opts = append(opts, wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
+				account, ok := cfg.Accounts[ctx.User()]
+				return ok && accountAllowsKey(account.AuthorizedKeysPath, key)
+			}))
+		}
 	default:
 		return nil, fmt.Errorf("auth mode %q", cfg.AuthMode)
 	}
@@ -107,6 +126,28 @@ func NewWith(cfg config.Server, handler bubbletea.Handler, tracker *session.Trac
 		return nil, err
 	}
 	return srv, nil
+}
+
+// A legacy shared key file grants access to the server. Each key gets a
+// separate workspace regardless of the username supplied by the client.
+type keyWorkspace struct{ ssh.Session }
+
+func (s keyWorkspace) User() string {
+	return fmt.Sprintf("key-%x", sha256.Sum256(s.PublicKey().Marshal()))
+}
+
+func accountAllowsKey(path string, key ssh.PublicKey) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		allowed, _, options, _, err := ssh.ParseAuthorizedKey(line)
+		if err == nil && len(options) == 0 && ssh.KeysEqual(allowed, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func trackSessions(t *session.Tracker, users []UserSessions, hooks SessionHooks) wish.Middleware {

@@ -171,3 +171,22 @@ func TestComposeFilesParse(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalBackendExampleLoads(t *testing.T) {
+	cfg, err := Load(LoadOptions{
+		Path:        filepath.Join(repoRoot(t), "config.local-backends.example.yaml"),
+		RequireFile: true,
+		Getenv:      envFrom(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, kind := range map[string]string{
+		"dmr": TypeDMR, "vllm": TypeOpenAI, "ollama": TypeOpenAI,
+		"llama-single": TypeLlamaCpp, "llama-router": TypeLlamaCpp,
+	} {
+		if b, ok := cfg.Backend(name); !ok || b.Type != kind {
+			t.Errorf("%s: got %+v, want %s", name, b, kind)
+		}
+	}
+}

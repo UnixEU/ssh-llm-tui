@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/UnixEU/ssh-llm-tui/internal/backend"
+	"github.com/UnixEU/ssh-llm-tui/internal/config"
 	"github.com/UnixEU/ssh-llm-tui/internal/uploads"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -227,4 +228,45 @@ func mustUIImage(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestAttachmentPreviewAndModelOverrides(t *testing.T) {
+	m := testModel(t)
+	m.files = uploads.New(t.TempDir(), 1<<20, 10)
+	if err := m.files.Put(m.user, "notes.txt", []byte("example notes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.files.Put(m.user, "photo.png", mustUIImage(t)); err != nil {
+		t.Fatal(err)
+	}
+	textOnly := false
+	m.cfg.Backends = []config.Backend{
+		{Name: "local", URL: "http://localhost:11434/v1", Models: map[string]config.ModelOverride{
+			"text": {ContextWindow: 256, Vision: &textOnly},
+		}},
+		{Name: "other", URL: "http://localhost:8080/v1"},
+	}
+	m.backName, m.modelID = "local", "text"
+	if limit, _ := m.ctxLimit(); limit != 256 {
+		t.Fatalf("context window = %d", limit)
+	}
+	preview := m.attachmentPreview()
+	if !strings.Contains(preview, "localhost:11434") || !strings.Contains(preview, "notes.txt") || strings.Contains(preview, "photo.png") {
+		t.Fatalf("text-only preview: %s", preview)
+	}
+	if err := m.files.SetIncluded(m.user, "notes.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	m.backName, m.modelID = "other", "vision"
+	preview = m.attachmentPreview()
+	if !strings.Contains(preview, "localhost:8080") || !strings.Contains(preview, "photo.png") || strings.Contains(preview, "notes.txt") {
+		t.Fatalf("updated preview: %s", preview)
+	}
+	m.backName, m.modelID = "local", "text"
+	draft := strings.Repeat("x", 1024)
+	m.input.SetValue(draft)
+	_, cmd := m.submit()
+	if cmd != nil || m.input.Value() != draft || m.streaming || !strings.Contains(m.errText, "too little room") {
+		t.Fatal("over-budget submission should preserve the draft and stay offline")
+	}
 }

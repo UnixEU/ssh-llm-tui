@@ -18,6 +18,7 @@ func eventFromJSON(raw []byte) (backend.StreamEvent, error) {
 	}
 	ev := backend.StreamEvent{Usage: chunk.usage()}
 	if len(chunk.Choices) > 0 {
+		ev.FinishReason = string(chunk.Choices[0].FinishReason)
 		delta := chunk.Choices[0].Delta
 		msg := chunk.Choices[0].Message
 		ev.Content = firstText(string(delta.Content), string(msg.Content))
@@ -66,7 +67,8 @@ func (s *looseString) UnmarshalJSON(b []byte) error {
 
 type streamChunk struct {
 	Choices []struct {
-		Delta struct {
+		FinishReason looseString `json:"finish_reason"`
+		Delta        struct {
 			Content          looseString `json:"content"`
 			Reasoning        looseString `json:"reasoning"`
 			ReasoningContent looseString `json:"reasoning_content"`

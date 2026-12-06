@@ -75,6 +75,7 @@ type Entry struct {
 // File bytes live under dir/<user>/<relative path>. The in-memory index is
 // the extracted text and the include flag.
 type Store struct {
+	processing    chan struct{}
 	mu            sync.Mutex
 	dir           string
 	maxBytes      int64
@@ -113,6 +114,7 @@ func New(dir string, maxBytes int64, maxFiles int) *Store {
 		maxFiles = DefaultMaxFiles
 	}
 	s := &Store{
+		processing:    make(chan struct{}, 2),
 		dir:           dir,
 		maxBytes:      maxBytes,
 		maxFiles:      maxFiles,
@@ -325,6 +327,12 @@ func (s *Store) Put(user, name string, data []byte) error {
 	s.mu.Unlock()
 	if int64(len(data)) > s.maxBytes {
 		return fmt.Errorf("%s: %d bytes exceeds the per-file limit of %d bytes (UPLOAD_MAX_BYTES)", clean, len(data), s.maxBytes)
+	}
+	select {
+	case s.processing <- struct{}{}:
+		defer func() { <-s.processing }()
+	default:
+		return fmt.Errorf("upload processing is busy, retry %s shortly", clean)
 	}
 	text, note := Extract(clean, data)
 	var prepared PreparedImage
@@ -880,7 +888,8 @@ const (
 
 // ContextResult is the prompt fragment for included files.
 type ContextResult struct {
-	Text string
+	Text     string
+	Included []string // Paths whose text is attached, including excerpts.
 	// Truncated is true when anything was dropped or cut.
 	Truncated bool
 	// Full holds the files whose complete text is in Text.
@@ -951,6 +960,7 @@ func (s *Store) ContextWith(user string, budget int, ov Overlay) ContextResult {
 		if !cut {
 			res.Full[f.Name] = true
 		}
+		res.Included = append(res.Included, f.Name)
 		b.WriteString(header)
 		b.WriteString(body)
 		if !strings.HasSuffix(body, "\n") {

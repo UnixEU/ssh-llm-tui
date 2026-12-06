@@ -275,11 +275,20 @@ func (c Config) SysStatsOn() bool { return c.GPU.SysStats != "off" }
 
 // Server is the SSH listener.
 type Server struct {
-	Host               string `yaml:"host"`
-	Port               int    `yaml:"port"`
-	HostKeyPath        string `yaml:"host_key_path"`
-	AuthMode           string `yaml:"auth_mode"`
+	Host               string             `yaml:"host"`
+	Port               int                `yaml:"port"`
+	HostKeyPath        string             `yaml:"host_key_path"`
+	AuthMode           string             `yaml:"auth_mode"`
+	AuthorizedKeysPath string             `yaml:"authorized_keys_path"`
+	Accounts           map[string]Account `yaml:"accounts"`
+}
+
+// Account binds an SSH login and its keys to one workspace.
+type Account struct {
 	AuthorizedKeysPath string `yaml:"authorized_keys_path"`
+	MaxGenerations     int    `yaml:"max_generations"`
+	AllowPull          bool   `yaml:"allow_pull"`
+	AllowUnload        bool   `yaml:"allow_unload"`
 }
 
 // Addr is the host:port the SSH server binds.
@@ -1009,6 +1018,20 @@ func lookup(getenv func(string) string, key string) (string, bool) {
 	return v, true
 }
 
+func validateKeyFile(path string) error {
+	if path == "" {
+		return errors.New("key auth requires an authorized_keys_path")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("authorized keys %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("authorized keys %s must be a regular file", path)
+	}
+	return nil
+}
+
 func (c Config) validate() error {
 	if c.Server.Host == "" {
 		return errors.New("server.host is empty")
@@ -1024,16 +1047,24 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("server.auth_mode %q must be open or keys", c.Server.AuthMode)
 	}
-	if c.Server.AuthMode == "keys" {
-		if c.Server.AuthorizedKeysPath == "" {
-			return errors.New("auth_mode=keys requires authorized_keys_path or AUTHORIZED_KEYS_PATH")
+	if len(c.Server.Accounts) > 0 {
+		if c.Server.AuthMode != "keys" || c.Server.AuthorizedKeysPath != "" {
+			return errors.New("server.accounts requires key auth and replaces authorized_keys_path")
 		}
-		info, err := os.Stat(c.Server.AuthorizedKeysPath)
-		if err != nil {
-			return fmt.Errorf("authorized keys %s: %w", c.Server.AuthorizedKeysPath, err)
+		for name, account := range c.Server.Accounts {
+			if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
+				return fmt.Errorf("invalid SSH account name %q", name)
+			}
+			if account.MaxGenerations < 0 {
+				return fmt.Errorf("SSH account %q: max_generations must be nonnegative", name)
+			}
+			if err := validateKeyFile(account.AuthorizedKeysPath); err != nil {
+				return fmt.Errorf("SSH account %q: %w", name, err)
+			}
 		}
-		if info.IsDir() {
-			return fmt.Errorf("authorized keys %s is a directory", c.Server.AuthorizedKeysPath)
+	} else if c.Server.AuthMode == "keys" {
+		if err := validateKeyFile(c.Server.AuthorizedKeysPath); err != nil {
+			return err
 		}
 	}
 	u, err := url.Parse(c.DMR.BaseURL)

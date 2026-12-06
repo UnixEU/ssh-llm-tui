@@ -72,5 +72,7 @@ func (m *Model) backendURL() string {
 
 // canUnload reports whether the backend can free loaded models.
 func (m *Model) canUnload() bool {
-	return backend.Has(m.backend, backend.CapUnload)
+	return m.mayUnload() && backend.Has(m.backend, backend.CapUnload)
 }
+
+func (m *Model) mayUnload() bool { return m.account == nil || m.account.AllowUnload }

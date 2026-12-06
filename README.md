@@ -136,6 +136,22 @@ A backend is one model server this app can talk to. A new SSH session starts on 
 
 The admin writes the list under `backends` in the YAML file. Users cannot add to that list. They can add a keyless URL for their own session only when `backend_policy` allows it. Field-by-field settings, TLS and keys are under [Backend settings](#backend-settings) below.
 
+### Local backend quick reference
+
+[config.local-backends.example.yaml](config.local-backends.example.yaml) is a starting point for a native build. Keep the entries for the servers you run and mark one as the default. Use `CONFIG_PATH` to select the file. For Compose, use the backend service name and its internal port when both containers share a network. For a service on the Docker host, use `host.docker.internal` and the Compose `host-gateway` mapping on Linux. The service must listen on an address reachable from the app container.
+
+| Server | Native app URL | Model ID | Additional actions |
+| --- | --- | --- | --- |
+| Docker Model Runner | `http://127.0.0.1:12434` | ID returned by DMR, such as `docker.io/ai/gpt-oss:20b` | Warm, unload, runtime configuration, fit check, Hub pull |
+| vLLM | `http://127.0.0.1:8000/v1` | Served model name from `/v1/models` | Model listing and chat |
+| Ollama | `http://127.0.0.1:11434/v1` | Local model tag from `/v1/models` | Model listing and chat |
+| llama.cpp single-model | `http://127.0.0.1:8080` | Model ID or alias from `/v1/models` | Model listing and chat |
+| llama.cpp router | `http://127.0.0.1:8081` when configured on that port | Router model ID | Load, plus unload when `manage_lifecycle: true` |
+
+All five paths support streaming text. Reasoning and usage display depend on the response fields emitted by the server, and image input requires a compatible model and server. An Ollama endpoint on a trusted local connection normally uses no API key. For an authenticated vLLM or llama.cpp server, set `api_key_env` or `api_key_file`. Use TLS for keys sent to non-loopback hosts.
+
+For a live check, record the server version and model ID, connect over SSH, select the backend with `b`, select its model, and send a short prompt. Check the streamed response, cancel another response, and verify any extra actions advertised by that backend. Use a dedicated test router if checking unload and a vision model if checking image input.
+
 ### Picker keys
 
 | Key | Where | Action |
@@ -446,7 +462,22 @@ backend_policy:
 
 `AUTH_MODE=open` is for a trusted LAN. Anyone who can open TCP 2222 gets a session that can load models and use the GPU. Key auth is the setup to use once the port is reachable beyond that LAN.
 
-For key auth, set `AUTH_MODE=keys`, mount an `authorized_keys` file, and set `AUTHORIZED_KEYS_PATH`. Any username is still accepted. The key has to be in that file. Do not commit the file.
+In open mode, the client-supplied SSH username identifies the workspace. In key mode, configure named accounts for a shared deployment. Each login has its own key file and workspace. Multiple keys in the same file share that account.
+
+```yaml
+server:
+  auth_mode: keys
+  accounts:
+    alice:
+      authorized_keys_path: /config/keys/alice
+      max_generations: 1
+      allow_pull: true
+      allow_unload: false
+```
+
+Connect as `alice` using one of that account’s keys. In Compose, set `AUTH_MODE=keys` on the app service and mount each account’s key file read-only. Account names use lowercase ASCII letters, digits, hyphens, and underscores. Use plain public-key lines in account files. A generation limit of zero is unlimited. Pull and user-initiated unload permissions default to false for named accounts. Automatic last-session cleanup still follows the backend's lifecycle setting.
+
+The legacy single `authorized_keys_path` or `AUTHORIZED_KEYS_PATH` configuration still accepts any login name. It now uses the authenticated public key as the workspace identity. Use named accounts to explicitly share a workspace across keys. Workspaces are temporary. Download files and exports before changing auth configuration, then upload them to the intended account. Keep key files outside version control.
 
 The server host key is written to the `ssh-llm-tui-hostkeys` volume (`/data/hostkeys/ssh_host_ed25519_key`) so clients do not see a host-key change on every restart. The process runs as uid 65532. A new named volume picks up that ownership from the image. A bind mount must be writable by uid 65532:
 
@@ -462,6 +493,8 @@ sudo chown 65532:65532 data/hostkeys
 To use a different file without rebuilding, point `WELCOME_BANNER_FILE` at it, or bind-mount a file over `/usr/share/ssh-llm-tui/banner.txt`. A commented example is in the compose file. Editors that replace the inode (`vim` with `backupcopy=no`, `sed -i`) can break a single-file bind mount; set `:set backupcopy=yes` in vim, or mount a directory instead.
 
 ## Uploads
+
+Image preparation accepts up to 16 million source pixels before downscaling. PDF text extraction accepts up to 200 pages, and PDF output and the main DOCX XML entry each have an 8 MiB limit. Files that exceed an extraction limit remain available for transfer and show an extraction note. The server processes up to two uploads at a time. Retry if the processing slots are busy.
 
 SCP and SFTP listen on the same port and use the same auth as the TUI.
 
@@ -609,6 +642,11 @@ The runtime image is Debian (glibc) so the NVIDIA toolkit can inject `nvidia-smi
 
 ## Context
 
+For mixed-model endpoints, set overrides under a backend's `models` map, keyed by the exact model ID in its listing. `context_window` supplies a fallback when a session or live backend has no more specific context size. `vision: false` disables image sends for that model. `vision: true` enables them, with the usual fallback after a server rejects images.
+
+The text budget reserves up to 1,024 estimated tokens for the reply when the model's context window is known. Estimates exclude image token costs, which vary by backend. Press `ctrl+p` in chat to see the destination and current file text and image attachments. The preview reflects the current selection. The app builds the request from the latest selection when you send.
+
+
 The chat title shows how much of the model's context the conversation uses: `ai/gpt-oss:20b · ctx 12.4k/32k 38% · GPU`. The size is the one chosen with the context picker, otherwise the size configured in DMR (`GET /engines/_configure`) or, on a `llamacpp` backend, the server's per-slot context (`GET /props`), otherwise `context_window`, otherwise the model's maximum from the model list, otherwise `?`. The count after each reply is the backend's own (`usage.prompt_tokens + completion_tokens`, or llama.cpp `timings`). A `~` marks an estimate (about four bytes per token) for text added since the last reply, or before the first one. From `CONTEXT_WARN_PCT` (80%) the gauge adds `⚠ ctrl+x`.
 
 `ctrl+x` opens the context panel: size and where it comes from, tokens in use with a bar, the last reply (prompt, cached prompt, reply tokens, tokens per second) and an estimate per part (system prompt, files, chat, summary).
@@ -753,7 +791,7 @@ A model list entry looks like `docker.io/ai/gpt-oss:20b` with an empty `dmr` obj
 - Concurrent chats share whatever is currently loaded.
 - Edits are exchanged as text blocks, not tool calls. A model that does not follow the format produces no proposal. `WHOLE` rewrites need the file shown in full, so a file cut by the token budget can only get `SEARCH`/`REPLACE` edits.
 - Edits and exports belong to the TUI session. Several TUI sessions with the same username share one workspace and one `downloads/` folder.
-- The app does not pull or delete models. It configures context size and placement per model, but it does not reinstall the runner (`docker model reinstall-runner --gpu`). Switching the whole runner between CUDA and CPU images needs the Docker API, so it stays a host task.
+- Model deletion and runner installation are host operations. DMR pulls use the Hub queue. The app configures context size and placement per model, but it does not reinstall the runner (`docker model reinstall-runner --gpu`). Switching the whole runner between CUDA and CPU images needs the Docker API, so it stays a host task.
 - GPU indexes in the target picker follow `nvidia-smi` (or amd-smi, or the card order in `/sys`, on AMD). llama.cpp names devices in its own order (`CUDA0`, `CUDA1`, or `ROCm0`, `ROCm1`). On hosts with different GPU models the two orders can differ unless DMR runs with `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
 
 ## Develop

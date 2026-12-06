@@ -79,7 +79,9 @@ type SoleUnloader interface {
 
 // Options is everything one SSH session needs to render the app.
 type Options struct {
-	Config config.Config
+	Account           *config.Account
+	AcquireGeneration func() (release func(), ok bool)
+	Config            config.Config
 	// Backend serves models and chat. Optional features are used only when
 	// its capabilities include them. Nil makes every request fail.
 	Backend backend.Backend
@@ -121,22 +123,24 @@ type Options struct {
 
 // Model is the bubbletea application for one SSH session.
 type Model struct {
-	cfg       config.Config
-	backend   backend.Backend
-	backName  string
-	gate      *gpu.Gate
-	theme     theme
-	user      string
-	version   string
-	session   context.Context
-	files     *uploads.Store
-	downloads *downloads.Store
-	edits     *edits.Manager
-	protocol  edits.Protocol
-	gpu       *gpuinfo.Poller
-	sys       *sysstat.Poller
-	unloader  SoleUnloader
-	budget    int
+	account           *config.Account
+	acquireGeneration func() (func(), bool)
+	cfg               config.Config
+	backend           backend.Backend
+	backName          string
+	gate              *gpu.Gate
+	theme             theme
+	user              string
+	version           string
+	session           context.Context
+	files             *uploads.Store
+	downloads         *downloads.Store
+	edits             *edits.Manager
+	protocol          edits.Protocol
+	gpu               *gpuinfo.Poller
+	sys               *sysstat.Poller
+	unloader          SoleUnloader
+	budget            int
 	// baseBudget is CONTEXT_TOKEN_BUDGET, used until a context is chosen.
 	baseBudget int
 	resolver   *fit.Resolver
@@ -312,29 +316,31 @@ func New(opts Options) *Model {
 	vp := viewport.New(80, 16)
 
 	m := &Model{
-		cfg:       opts.Config,
-		backend:   opts.Backend,
-		backName:  opts.BackendName,
-		gate:      opts.Gate,
-		theme:     th,
-		user:      opts.User,
-		version:   opts.Version,
-		session:   opts.Session,
-		files:     opts.Files,
-		downloads: opts.Downloads,
-		edits:     opts.Edits,
-		protocol:  edits.Blocks{},
-		editOn:    opts.Config.EditOn(),
-		gpu:       opts.GPU,
-		sys:       opts.Sys,
-		unloader:  opts.Unloader,
-		budget:    opts.Budget,
-		resolver:  opts.Resolver,
-		learned:   opts.Learned,
-		readRAM:   opts.ReadRAM,
-		hubc:      opts.Hub,
-		pulls:     opts.Pulls,
-		diskFree:  opts.DiskFree,
+		account:           opts.Account,
+		acquireGeneration: opts.AcquireGeneration,
+		cfg:               opts.Config,
+		backend:           opts.Backend,
+		backName:          opts.BackendName,
+		gate:              opts.Gate,
+		theme:             th,
+		user:              opts.User,
+		version:           opts.Version,
+		session:           opts.Session,
+		files:             opts.Files,
+		downloads:         opts.Downloads,
+		edits:             opts.Edits,
+		protocol:          edits.Blocks{},
+		editOn:            opts.Config.EditOn(),
+		gpu:               opts.GPU,
+		sys:               opts.Sys,
+		unloader:          opts.Unloader,
+		budget:            opts.Budget,
+		resolver:          opts.Resolver,
+		learned:           opts.Learned,
+		readRAM:           opts.ReadRAM,
+		hubc:              opts.Hub,
+		pulls:             opts.Pulls,
+		diskFree:          opts.DiskFree,
 
 		baseBudget: opts.Budget,
 		markdown:   opts.Config.MarkdownOn(),
@@ -576,6 +582,10 @@ func (m *Model) onChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+f":
 		return m.openFiles()
+	case "ctrl+p":
+		m.turns = append(m.turns, turn{role: roleNote, content: m.attachmentPreview()})
+		m.syncTranscript(true)
+		return m, nil
 	case "pgup", "ctrl+u":
 		m.viewport.ScrollUp(scrollStep(m.viewport.Height))
 		return m, nil
@@ -744,7 +754,11 @@ func (m *Model) onStream(msg streamMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != m.gen {
 		return m, nil
 	}
-	if msg.closed || msg.ev.Done {
+	if msg.closed {
+		m.finishStream(backend.ErrInterruptedReply)
+		return m, nil
+	}
+	if msg.ev.Done {
 		m.finishStream(nil)
 		return m, nil
 	}
@@ -862,7 +876,7 @@ func (m *Model) startWarm(id string) (tea.Model, tea.Cmd) {
 func (m *Model) changeModel() (tea.Model, tea.Cmd) {
 	m.commitPartial()
 	unloader, canUnload := backend.UnloaderOf(m.backend)
-	if m.backend != nil && !canUnload {
+	if (m.backend != nil && !canUnload) || !m.mayUnload() {
 		// Nothing to free: go straight back to the model list.
 		m.modelID = ""
 		m.clearErr()
@@ -903,13 +917,21 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		m.syncTranscript(true)
 		return m, nil
 	}
-	m.input.SetValue("")
 	m.turns = append(m.turns, turn{role: roleUser, content: text})
+	m.skipImages = false
+	m.pendingImages = nil
+	messages := m.apiMessages()
+	if limit, _ := m.ctxLimit(); limit > 0 && estimatedPromptTokens(messages)+min(1024, limit/4) > limit {
+		m.turns = m.turns[:len(m.turns)-1]
+		m.pendingImages = nil
+		m.errText = "Estimated prompt leaves too little room for a reply. Shorten the message, remove attachments, or compress history."
+		return m, nil
+	}
+	m.input.SetValue("")
 	m.resetLiveReply()
 	m.clearErr()
 	m.skipImages = false
 	m.imageRetried = false
-	m.pendingImages = nil
 	if !m.imagesAllowed() && m.hasPendingImages() {
 		m.errText = visionNotice
 	}
@@ -922,8 +944,96 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 			return streamMsg{gen: gen, ev: backend.StreamEvent{Err: errNoBackend}}
 		}
 	}
-	ch := m.backend.ChatStream(ctx, m.modelID, m.apiMessages())
+	ch := m.chatStream(ctx, messages)
 	return m, waitStream(gen, ch)
+}
+
+var errGenerationLimit = errors.New("account generation limit reached")
+
+func (m *Model) chatStream(ctx context.Context, messages []backend.Message) <-chan backend.StreamEvent {
+	if m.acquireGeneration == nil {
+		return m.backend.ChatStream(ctx, m.modelID, messages)
+	}
+	out := make(chan backend.StreamEvent, 1)
+	release, ok := m.acquireGeneration()
+	if !ok {
+		out <- backend.StreamEvent{Err: errGenerationLimit}
+		close(out)
+		return out
+	}
+	stream := m.backend.ChatStream(ctx, m.modelID, messages)
+	go func() {
+		defer close(out)
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		for event := range stream {
+			if event.Done || event.Err != nil {
+				release()
+				release = nil
+				select {
+				case out <- event:
+				case <-ctx.Done():
+				}
+				return
+			}
+			select {
+			case out <- event:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out
+}
+
+func (m *Model) modelOverride() config.ModelOverride {
+	b, _ := m.cfg.Backend(m.backName)
+	return b.Models[m.modelID]
+}
+
+func estimatedPromptTokens(messages []backend.Message) int {
+	total := 0
+	for _, msg := range messages {
+		total += (len(msg.Content)+3)/4 + 4
+	}
+	return total
+}
+
+func (m *Model) fileContext() uploads.ContextResult {
+	var overlay uploads.Overlay
+	if m.edits != nil {
+		overlay = m.workspace()
+	}
+	return m.files.ContextWith(m.user, m.budget, overlay)
+}
+
+func (m *Model) attachmentPreview() string {
+	lines := []string{"Next message to " + m.backendLabel() + " (" + m.backendURL() + ")"}
+	if m.files != nil {
+		files := m.fileContext()
+		if len(files.Included) > 0 {
+			lines = append(lines, "File text: "+strings.Join(files.Included, ", "))
+		}
+		if files.Truncated {
+			lines = append(lines, "The file budget clips or omits some included text.")
+		}
+		if m.imagesAllowed() {
+			var images []string
+			for _, img := range m.files.PendingImages(m.user) {
+				images = append(images, img.Name)
+			}
+			if len(images) > 0 {
+				lines = append(lines, "Images: "+strings.Join(images, ", "))
+			}
+		}
+	}
+	if len(lines) == 1 {
+		lines = append(lines, "No file bodies or images attached.")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) apiMessages() []backend.Message {
@@ -939,11 +1049,7 @@ func (m *Model) apiMessages() []backend.Message {
 		out = append(out, backend.Message{Role: "system", Content: sys})
 	}
 	if m.files != nil {
-		var ov uploads.Overlay
-		if m.edits != nil {
-			ov = m.workspace()
-		}
-		res := m.files.ContextWith(m.user, m.budget, ov)
+		res := m.fileContext()
 		m.seen = res.Full
 		if text := res.Text; strings.TrimSpace(text) != "" {
 			out = append(out, backend.Message{
@@ -983,6 +1089,9 @@ func (m *Model) apiMessages() []backend.Message {
 const visionNotice = "This model does not accept images (no vision/mmproj). Text was sent without images."
 
 func (m *Model) imagesAllowed() bool {
+	if vision := m.modelOverride().Vision; vision != nil {
+		return *vision && !m.noVision[m.modelID]
+	}
 	id := m.modelID
 	disp := m.displayName(id)
 	if matchGlobList(m.cfg.Uploads.VisionModels, id, disp) {
@@ -1046,7 +1155,7 @@ func (m *Model) restartStream() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
-	ch := m.backend.ChatStream(ctx, m.modelID, m.apiMessages())
+	ch := m.chatStream(ctx, m.apiMessages())
 	return waitStream(m.gen, ch)
 }
 
@@ -1078,7 +1187,7 @@ func (m *Model) backToWelcome() (tea.Model, tea.Cmd) {
 	m.status = "Unloading models…"
 	unloader := m.unloader
 	return m, func() tea.Msg {
-		if unloader == nil {
+		if unloader == nil || !m.mayUnload() {
 			return homeMsg{skipped: true}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1153,7 +1262,7 @@ func (m *Model) finishStream(err error) {
 		m.pendingUsage = nil
 	}
 	m.status = ""
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, errGenerationLimit) {
 		m.observe(err, -1)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {

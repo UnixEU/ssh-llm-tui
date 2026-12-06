@@ -1,0 +1,38 @@
+# Native app with model servers running on the same host.
+# In Compose, use a Compose service name or host.docker.internal.
+server:
+  host: 127.0.0.1
+  port: 2222
+  host_key_path: ./data/ssh_host_ed25519_key
+  auth_mode: open
+
+backends:
+  - name: dmr
+    type: dmr
+    url: http://127.0.0.1:12434
+    default: true
+    local_resources: true
+
+  - name: vllm
+    type: openai
+    url: http://127.0.0.1:8000/v1
+    # api_key_env: VLLM_API_KEY
+    # models:
+    #   my-served-model:
+    #     context_window: 8192
+    #     vision: false
+
+  - name: ollama
+    type: openai
+    url: http://127.0.0.1:11434/v1
+
+  - name: llama-single
+    type: llamacpp
+    url: http://127.0.0.1:8080
+    # api_key_env: LLAMA_API_KEY
+
+  - name: llama-router
+    type: llamacpp
+    url: http://127.0.0.1:8081
+    # Enable this when the router is dedicated to this app.
+    manage_lifecycle: false

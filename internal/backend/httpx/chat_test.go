@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -241,5 +242,42 @@ func TestParseUsageMode(t *testing.T) {
 	}
 	if _, err := ParseUsageMode("maybe"); err == nil {
 		t.Fatal("bad mode accepted")
+	}
+}
+
+func TestStreamCompletionAtEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tail []string
+	}{
+		{name: "explicit sentinel", tail: []string{`[DONE]`}},
+		{name: "provider finish with usage", tail: []string{`{"choices":[{"delta":{},"finish_reason":"stop"}]}`, `{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}`}},
+		{name: "interrupted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := append([]string{`{"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}`}, tc.tail...)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sse(w, lines...)
+			}))
+			defer srv.Close()
+			c, err := New(Options{BaseURL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, usage, done, err := collect(t, c.ChatStream(context.Background(), "/chat", "model", msgs))
+			if text != "partial" {
+				t.Fatalf("partial text = %q", text)
+			}
+			if len(tc.tail) == 0 {
+				if !errors.Is(err, backend.ErrInterruptedReply) || done {
+					t.Fatalf("interrupted stream: done=%v err=%v", done, err)
+				}
+			} else if err != nil || !done {
+				t.Fatalf("completed stream: done=%v err=%v", done, err)
+			}
+			if len(tc.tail) == 2 && (usage == nil || usage.PromptTokens != 4) {
+				t.Fatalf("final usage = %+v", usage)
+			}
+		})
 	}
 }

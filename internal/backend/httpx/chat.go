@@ -142,7 +142,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, out chan<- back
 	peek, err := reader.Peek(1)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			send(ctx, out, backend.StreamEvent{Done: true})
+			send(ctx, out, backend.StreamEvent{Err: backend.ErrInterruptedReply})
 			return
 		}
 		send(ctx, out, backend.StreamEvent{Err: c.scrub(fmt.Errorf("chat: read: %w", err))})
@@ -174,6 +174,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, out chan<- back
 
 	sc := bufio.NewScanner(reader)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	finished := false
 	for sc.Scan() {
 		if ctx.Err() != nil {
 			send(ctx, out, backend.StreamEvent{Err: ctx.Err()})
@@ -203,6 +204,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, out chan<- back
 			send(ctx, out, backend.StreamEvent{Err: c.scrub(ev.Err)})
 			return
 		}
+		finished = finished || ev.FinishReason != ""
 		if ev.Content == "" && ev.Reasoning == "" && ev.Usage == nil {
 			continue
 		}
@@ -212,6 +214,10 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, out chan<- back
 	}
 	if err := sc.Err(); err != nil {
 		send(ctx, out, backend.StreamEvent{Err: c.scrub(fmt.Errorf("chat: stream: %w", err))})
+		return
+	}
+	if !finished {
+		send(ctx, out, backend.StreamEvent{Err: backend.ErrInterruptedReply})
 		return
 	}
 	send(ctx, out, backend.StreamEvent{Done: true})

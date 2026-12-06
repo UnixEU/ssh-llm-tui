@@ -72,7 +72,8 @@ type Backend struct {
 	// when the server cannot report it: always for openai, and for a
 	// llamacpp router model that is not loaded. Not for dmr. 0 means
 	// unknown.
-	ContextWindow int `yaml:"context_window"`
+	ContextWindow int                      `yaml:"context_window"`
+	Models        map[string]ModelOverride `yaml:"models"`
 	// TLS sets how an https URL is verified.
 	TLS BackendTLS `yaml:"tls"`
 	// AllowInsecureKey lets the API key go over plain http to a host that
@@ -81,6 +82,12 @@ type Backend struct {
 
 	// APIKey is read from APIKeyEnv or APIKeyFile by Load. It prints as ***.
 	APIKey secret.Secret `yaml:"-"`
+}
+
+// ModelOverride applies to the exact model ID advertised by a backend.
+type ModelOverride struct {
+	ContextWindow int   `yaml:"context_window"`
+	Vision        *bool `yaml:"vision"`
 }
 
 // BackendTLS is the TLS section of a backend.
@@ -112,7 +119,7 @@ var backendFields = map[string]bool{
 	"manage_lifecycle": true, "local_resources": true,
 	"request_timeout": true, "warm_timeout": true,
 	"stream_usage": true, "context_window": true, "tls": true,
-	"allow_insecure_key": true,
+	"allow_insecure_key": true, "models": true,
 }
 
 // inlineKeyFields are field names an admin might use to write a key into
@@ -436,6 +443,11 @@ func (c *Config) checkBackendOptions(b *Backend, where string) error {
 	case "", "auto", "on", "off":
 	default:
 		return fmt.Errorf("%s: stream_usage %q must be auto, on or off", where, b.StreamUsage)
+	}
+	for id, model := range b.Models {
+		if strings.TrimSpace(id) != id || id == "" || model.ContextWindow < 0 || model.ContextWindow > maxContextWindow {
+			return fmt.Errorf("%s: invalid model override for %q", where, id)
+		}
 	}
 	if b.ContextWindow < 0 || b.ContextWindow > maxContextWindow {
 		return fmt.Errorf("%s: context_window must be between 0 and %d", where, maxContextWindow)

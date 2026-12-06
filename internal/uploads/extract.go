@@ -3,6 +3,7 @@ package uploads
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,10 @@ import (
 
 	"github.com/ledongthuc/pdf"
 )
+
+const maxDocumentText = 8 << 20
+
+var errDocumentLimit = errors.New("document exceeds extraction limits")
 
 var docxText = regexp.MustCompile(`(?s)<w:t[^>]*>(.*?)</w:t>`)
 
@@ -67,15 +72,22 @@ func extractPDF(data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	plain, err := r.GetPlainText()
-	if err != nil {
-		return "", err
+	pages := r.NumPage()
+	if pages > 200 {
+		return "", errDocumentLimit
 	}
-	b, err := io.ReadAll(plain)
-	if err != nil {
-		return "", err
+	var text strings.Builder
+	for i := 1; i <= pages; i++ {
+		part, err := r.Page(i).GetPlainText(nil)
+		if err != nil {
+			return "", err
+		}
+		if len(part) > maxDocumentText-text.Len() {
+			return "", errDocumentLimit
+		}
+		text.WriteString(part)
 	}
-	return string(b), nil
+	return text.String(), nil
 }
 
 func extractDOCX(data []byte) (string, error) {
@@ -98,9 +110,12 @@ func extractDOCX(data []byte) (string, error) {
 		return "", err
 	}
 	defer rc.Close()
-	raw, err := io.ReadAll(io.LimitReader(rc, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(rc, maxDocumentText+1))
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxDocumentText {
+		return "", errDocumentLimit
 	}
 	parts := docxText.FindAllSubmatch(raw, -1)
 	var b strings.Builder

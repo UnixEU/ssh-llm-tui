@@ -73,7 +73,7 @@ type hubTickMsg struct{}
 
 // hubReady reports whether the Docker Hub screen is available.
 func (m *Model) hubReady() bool {
-	return m.hubc != nil && m.pulls != nil && backend.Has(m.backend, backend.CapPull)
+	return (m.account == nil || m.account.AllowPull) && m.hubc != nil && m.pulls != nil && backend.Has(m.backend, backend.CapPull)
 }
 
 // activePulls counts queued and running pulls of every user.

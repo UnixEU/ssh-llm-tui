@@ -132,21 +132,44 @@ func run() error {
 	// each backend counts its own sessions.
 	home := reg.Default()
 	bindings := newBindings(reg)
+	slots := make(map[string]chan struct{})
+	for name, account := range cfg.Server.Accounts {
+		if account.MaxGenerations > 0 {
+			slots[name] = make(chan struct{}, account.MaxGenerations)
+		}
+	}
 	srv, err := sshserver.NewWith(cfg.Server, func(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
+		var policy *config.Account
+		if account, ok := cfg.Server.Accounts[sess.User()]; ok {
+			policy = &account
+		}
+		var acquire func() (func(), bool)
+		if limit := slots[sess.User()]; limit != nil {
+			acquire = func() (func(), bool) {
+				select {
+				case limit <- struct{}{}:
+					return func() { <-limit }, true
+				default:
+					return nil, false
+				}
+			}
+		}
 		model := ui.New(ui.Options{
-			Config:    cfg,
-			Sessions:  bindings.get(sess),
-			Files:     files,
-			Downloads: dl,
-			Edits:     workspaces,
-			GPU:       gpus,
-			Sys:       sys,
-			Budget:    cfg.Uploads.TokenBudget,
-			ReadRAM:   sysmem.Read,
-			Renderer:  bubbletea.MakeRenderer(sess),
-			User:      sess.User(),
-			Version:   version,
-			Session:   sess.Context(),
+			Account:           policy,
+			AcquireGeneration: acquire,
+			Config:            cfg,
+			Sessions:          bindings.get(sess),
+			Files:             files,
+			Downloads:         dl,
+			Edits:             workspaces,
+			GPU:               gpus,
+			Sys:               sys,
+			Budget:            cfg.Uploads.TokenBudget,
+			ReadRAM:           sysmem.Read,
+			Renderer:          bubbletea.MakeRenderer(sess),
+			User:              sess.User(),
+			Version:           version,
+			Session:           sess.Context(),
 		})
 		return model, []tea.ProgramOption{
 			tea.WithAltScreen(),

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -251,5 +252,57 @@ func TestRedirectToAnotherHostIsRefused(t *testing.T) {
 	_, err := newClient(t, srv.URL, nil).ListModels(context.Background())
 	if r := backend.Diagnose(err); r.Cause != backend.CauseRedirect || hit {
 		t.Fatalf("cause %v hit %v (%v)", r.Cause, hit, err)
+	}
+}
+
+func TestLocalProviderFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, first string
+	}{
+		{"vllm", "Qwen/Qwen3-0.6B", `{"choices":[{"delta":{"reasoning_content":"Thinking"}}]}`},
+		{"ollama", "qwen3:0.6b", `{"choices":[{"delta":{"reasoning":"Thinking"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/models":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"object": "list",
+						"data":   []map[string]string{{"id": tc.id, "owned_by": tc.name}},
+					})
+				case "/v1/chat/completions":
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: "+tc.first+"\n\n")
+					_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}\n\n")
+					_, _ = io.WriteString(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			ctx := context.Background()
+			client := newClient(t, srv.URL+"/v1", nil)
+			models, err := client.ListModels(ctx)
+			if err != nil || len(models) != 1 || models[0].ID != tc.id {
+				t.Fatalf("models=%+v err=%v", models, err)
+			}
+			var text, reasoning string
+			var done bool
+			var usage *backend.Usage
+			for event := range client.ChatStream(ctx, models[0].ID, []backend.Message{{Role: "user", Content: "Hi"}}) {
+				if event.Err != nil {
+					t.Fatal(event.Err)
+				}
+				text += event.Content
+				reasoning += event.Reasoning
+				if event.Usage != nil {
+					usage = event.Usage
+				}
+				done = done || event.Done
+			}
+			if !done || text != "Hello" || reasoning != "Thinking" || usage == nil || usage.PromptTokens != 3 {
+				t.Fatalf("done=%v text=%q reasoning=%q usage=%+v", done, text, reasoning, usage)
+			}
+		})
 	}
 }

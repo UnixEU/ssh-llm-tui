@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -381,7 +380,7 @@ func (m *Model) onHostAskKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) hostAskText() string {
-	return fmt.Sprintf("Send to %s? This is a custom URL, not a server from the admin list. Your chat text and the content of uploaded files you include will be sent there. y send · n cancel", m.customHost())
+	return "Send to " + m.customHost() + "? Your message and included uploaded files go to this custom backend. y send · n cancel\n" + m.attachmentPreview()
 }
 
 // healthDot is the coloured dot for e's last known health.
