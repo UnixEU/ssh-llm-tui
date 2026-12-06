@@ -152,6 +152,51 @@ All five paths support streaming text. Reasoning and usage display depend on the
 
 For a live check, record the server version and model ID, connect over SSH, select the backend with `b`, select its model, and send a short prompt. Check the streamed response, cancel another response, and verify any extra actions advertised by that backend. Use a dedicated test router if checking unload and a vision model if checking image input.
 
+### Install models for local backends
+
+The llama.cpp Compose stack starts a router with an empty model volume on its first run. The router lists GGUF files it discovers under `/models`. The app's Docker Hub picker is available with Docker Model Runner.
+
+#### llama.cpp router in Compose
+
+On the machine running Docker, download a GGUF to a staging directory with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli). This example uses a small text model. Pick a quantization that fits your host.
+
+```bash
+hf download Qwen/Qwen2.5-0.5B-Instruct-GGUF \
+  qwen2.5-0.5b-instruct-q4_k_m.gguf --local-dir ./model-staging
+
+compose_file=docker-compose.llamacpp.yml
+# For AMD, use compose_file=docker-compose.llamacpp.amd.yml
+docker compose -f "$compose_file" cp \
+  ./model-staging/qwen2.5-0.5b-instruct-q4_k_m.gguf llama-server:/models/
+docker compose -f "$compose_file" restart llama-server
+docker compose -f "$compose_file" logs --tail=50 llama-server
+```
+
+Run the copy after creating the stack. The named volume preserves the GGUF across container recreation. In the SSH UI, select the llama.cpp backend and press `r` in the model picker. For sharded GGUFs, supply every shard in the same model directory. For vision models, follow the model card for the matching projector and llama.cpp configuration.
+
+If you use a host bind mount for `/models`, download directly into that host directory and restart the router. For standalone single-model mode, point `llama-server -m` at the downloaded GGUF and configure the TUI to use that server's address.
+
+#### Ollama
+
+Run the pull on the Ollama host. If Ollama runs in a container, run these commands inside it so they use the daemon's persistent model store.
+
+```bash
+ollama pull qwen2.5:0.5b
+ollama list
+```
+
+Select the Ollama backend in the TUI and press `r` in the model picker. Use the exact tag shown by `ollama list`.
+
+#### vLLM
+
+Start vLLM with the Hugging Face model it should serve. vLLM downloads the weights into its cache on first start. Choose a model that fits the vLLM host's available accelerator memory.
+
+```bash
+vllm serve Qwen/Qwen2.5-0.5B-Instruct --served-model-name qwen2.5-0.5b
+```
+
+For offline preparation, run `hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir ./qwen2.5-0.5b` first and pass the resulting directory to `vllm serve` in place of the repository ID. For containerized vLLM, mount the cache or model directory into the serving container. Gated repositories need Hugging Face access on the download host. Once the server is ready, refresh the vLLM backend in the TUI. A newly downloaded model appears once a vLLM instance serves it.
+
 ### Picker keys
 
 | Key | Where | Action |
